@@ -27,6 +27,9 @@ import { createBootPackService } from './application/boot-pack.js';
 import { createRecallService } from './application/recall.js';
 import { createComponentRegistry } from './application/components.js';
 import { createIdleClockService } from './application/idle.js';
+import { createReminderService } from './application/reminders.js';
+import { createPromptScheduler } from './application/prompt-scheduler.js';
+import { createReminderStore } from './adapters/fs/reminder-store.js';
 import { DEFAULT_CONFIG } from './domain/config.js';
 import { loadConfig } from './adapters/fs/config.js';
 
@@ -99,9 +102,22 @@ export function createCore({
     logger,
     now,
   });
+  const reminders = createReminderService({
+    store: createReminderStore({ paths }),
+    logger,
+    now,
+  });
+  const scheduler = createPromptScheduler({
+    reminders,
+    idle,
+    session: { current: () => session.current() },
+    prompt: idlePrompt,
+    logger,
+    now,
+  });
   const componentStore = createComponentStore({ paths });
   const components = createComponentRegistry({
-    core: { session, persona, memory, bootPack, config },
+    core: { session, persona, memory, bootPack, reminders, config },
     componentStore,
     version: '0.1.0',
     logger,
@@ -120,6 +136,7 @@ export function createCore({
       session: session.stats(),
       archive: { days: archive.listDays().length },
       idle: idle.status(),
+      scheduler: scheduler.status(),
       embedding: embedding.status(),
       components: components.list(),
     };
@@ -133,7 +150,7 @@ export function createCore({
     try { logger(line); } catch {}
   }
 
-  return { paths, config, persona, memory, session, archive, bootPack, recall, idle, embedding, components, componentApi, health, log };
+  return { paths, config, persona, memory, session, archive, bootPack, recall, idle, reminders, scheduler, embedding, components, componentApi, health, log };
 }
 
 export { createCorePaths, resolveCoreHome } from './adapters/fs/paths.js';

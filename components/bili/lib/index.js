@@ -387,12 +387,4 @@ export function createBiliComponent(options = {}) {
   return component;
 }
 
-export const name = 'onefish-component-bili';
-export const inject = ['onefishCore'];
-
-export async function apply(ctx) {
-  const handle = await ctx.onefishCore.components.register(createBiliComponent());
-  return () => handle?.stop?.();
-}
-
-export default { name, inject, apply, MANIFEST, createBiliComponent };
+export default { MANIFEST, createBiliComponent };

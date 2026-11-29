@@ -25,6 +25,7 @@ const core = {
     blocks: () => ({ core: '', active: '' }),
   },
   bootPack: { build: () => 'boot' },
+  reminders: { forComponent: (id) => ({ ownerId: id, status: () => ({ ownerId: id }) }) },
   config: { components: { demo: { x: 1 } } },
 };
 const componentStore = { ensure: (id) => `C:/state/${id}`, dir: (id) => `C:/state/${id}` };
@@ -51,6 +52,7 @@ const component = {
     started = true;
     assert.equal(scope.id, 'demo');
     assert.deepEqual(scope.config, { x: 1 });
+    assert.equal(scope.reminders, undefined, '未声明 jobs 能力时不暴露记事 API');
     scope.session.onOutbound((event) => scopeEvents.push(event));
     const result = await scope.session.submit({ channelKey: 'demo:test', requestId: 'r1', text: 'hi' });
     assert.equal(result.sessionId, 's1');
@@ -73,5 +75,23 @@ assert.equal(await registry.stop('demo'), true);
 assert.equal(registry.health('demo').status, 'stopped');
 
 await assert.rejects(() => registry.register(component), /already registered/);
+
+let scopedJobs = null;
+const jobHandle = await registry.register({
+  manifest: {
+    manifestVersion: 1,
+    id: 'job-demo',
+    name: 'Job Demo',
+    version: '0.1.0',
+    apiVersion: 1,
+    core: '^0.1.0',
+    capabilities: { jobs: true },
+    state: false,
+  },
+  async start(scope) { scopedJobs = scope.reminders; },
+});
+assert.equal(jobHandle.status, 'running');
+assert.equal(scopedJobs.status().ownerId, 'job-demo', 'jobs API 自动绑定组件所有权');
+await jobHandle.stop();
 
 console.log('✅ 组件注册表测试通过');

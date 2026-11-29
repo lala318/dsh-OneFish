@@ -11,15 +11,17 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCore } from './core/index.js';
 import { DEFAULT_CONFIG, normalizeConfig } from './core/index.js';
 import { createDshSessionAdapter } from './core/adapters/dsh/session-adapter.js';
 import { createDshCompletion } from './core/adapters/dsh/completion.js';
 import { createDshComponentBroker } from './core/adapters/dsh/component-broker.js';
+import { registerChildComponents } from './core/adapters/dsh/component-host.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
+const ONEFISH_ROOT = path.resolve(__dirname, '../../..');
 const API_PREFIX = '/dsh-onefish-core/api';
 const VERSION = '0.1.0';
 
@@ -38,7 +40,7 @@ export function createBrokerSessionController(sessionController, { timeoutMs = 1
   };
 }
 
-export function apply(ctx) {
+export async function apply(ctx) {
   let sessionAdapter = null;
   let workspaceRegistry = null;
   let sessions = null;
@@ -84,11 +86,11 @@ export function apply(ctx) {
     memoryConsolidator,
     memoryComplete: memoryCompletion ? memoryCompletion.complete : null,
     idlePrompt: ctx.sessionController
-      ? async ({ sessionId, text }) => {
+      ? async ({ sessionId, text, requestId = randomUUID() }) => {
         const controller = createBrokerSessionController(ctx.sessionController);
         return controller.prompt({
           sessionId,
-          requestId: randomUUID(),
+          requestId,
           mode: 'queue',
           content: [{ type: 'text', text }],
         });
@@ -96,6 +98,7 @@ export function apply(ctx) {
       : null,
   });
   const disposers = [];
+  const componentHandles = [];
 
   let componentBroker = null;
   if (ctx.sessionController) {
@@ -119,6 +122,20 @@ export function apply(ctx) {
     }
   } catch (error) {
     core.log(`onefishCore service 注册失败：${error?.message ?? error}`);
+  }
+
+  if (sessionAdapter) {
+    const childComponents = [
+      { id: 'bili', factory: 'createBiliComponent', path: path.join(ONEFISH_ROOT, 'components', 'bili', 'lib', 'index.js') },
+      { id: 'self-reminder', factory: 'createSelfReminderComponent', path: path.join(ONEFISH_ROOT, 'components', 'self-reminder', 'lib', 'index.js') },
+    ].filter((entry) => core.config.components?.[entry.id]?.enabled !== false && fs.existsSync(entry.path))
+      .map(({ path: entryPath, ...entry }) => ({ ...entry, url: pathToFileURL(entryPath).href }));
+    const componentLoad = await registerChildComponents({
+      core,
+      entries: childComponents,
+      logger: (...args) => core.log(...args),
+    });
+    componentHandles.push(...componentLoad.handles);
   }
 
   function json(res, code, value) {
@@ -648,7 +665,7 @@ export function apply(ctx) {
       return;
     }
     if (pathname === `${API_PREFIX}/idle/run` && req.method === 'POST') {
-      json(res, 200, await core.idle.check({ manual: true }));
+      json(res, 200, await core.scheduler.check({ allowIdle: true, manualIdle: true }));
       return;
     }
     if (pathname === `${API_PREFIX}/session/ensure` && req.method === 'POST') {
@@ -704,6 +721,7 @@ export function apply(ctx) {
   let bootstrapTimer = null;
   let dayTimer = null;
   let idleTimer = null;
+  let reminderTimer = null;
 
   function scheduleIdleTimer() {
     try { if (idleTimer) clearInterval(idleTimer); } catch {}
@@ -711,9 +729,19 @@ export function apply(ctx) {
     if (!sessionAdapter) return;
     const interval = Math.max(30_000, Number(core.idle.config.checkIntervalMs) || 5 * 60 * 1000);
     idleTimer = setInterval(() => {
-      core.idle.check().catch((error) => core.log(`空闲钟检查失败：${error?.message ?? error}`));
+      core.scheduler.check({ allowIdle: true }).catch((error) => core.log(`空闲钟检查失败：${error?.message ?? error}`));
     }, interval);
     idleTimer.unref?.();
+  }
+
+  function scheduleReminderTimer() {
+    try { if (reminderTimer) clearInterval(reminderTimer); } catch {}
+    reminderTimer = null;
+    if (!sessionAdapter) return;
+    reminderTimer = setInterval(() => {
+      core.scheduler.check({ allowIdle: false }).catch((error) => core.log(`定时记事检查失败：${error?.message ?? error}`));
+    }, 15_000);
+    reminderTimer.unref?.();
   }
 
   if (sessionAdapter) {
@@ -726,6 +754,7 @@ export function apply(ctx) {
     }, 5 * 60 * 1000);
     dayTimer.unref?.();
     scheduleIdleTimer();
+    scheduleReminderTimer();
   }
 
   if (typeof ctx.effect === 'function') {
@@ -734,6 +763,10 @@ export function apply(ctx) {
       try { if (bootstrapTimer) clearTimeout(bootstrapTimer); } catch {}
       try { if (dayTimer) clearInterval(dayTimer); } catch {}
       try { if (idleTimer) clearInterval(idleTimer); } catch {}
+      try { if (reminderTimer) clearInterval(reminderTimer); } catch {}
+      for (const handle of componentHandles.splice(0)) {
+        try { Promise.resolve(handle?.stop?.()).catch((error) => core.log(`子组件停止失败：${error?.message ?? error}`)); } catch {}
+      }
       for (const dispose of disposers.splice(0)) { try { dispose?.(); } catch {} }
     });
   }

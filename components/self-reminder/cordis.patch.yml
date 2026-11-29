@@ -1,0 +1,2 @@
+# This component is not a standalone DSH bundle.
+# OneFish Core loads components/self-reminder/lib/index.js and registers createSelfReminderComponent().

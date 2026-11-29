@@ -74,6 +74,9 @@ export function createComponentRegistry({
         },
         onOutbound: (handler) => onOutbound(manifest.id, handler),
       }),
+      ...(manifest.capabilities.jobs && core.reminders?.forComponent
+        ? { reminders: core.reminders.forComponent(manifest.id) }
+        : {}),
       persona: Object.freeze({
         get: () => core.persona.get(),
         list: () => core.persona.list(),

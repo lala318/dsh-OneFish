@@ -4,13 +4,15 @@
 
 ## 装什么
 
-- DSH 插件宿主：`onefish-core`
-- MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / idle_* / persona_get / session_get）
+- 顶层 DSH 插件宿主：`onefish-core`（OneFish profile 中唯一的顶层 bundle）
+- 内部子组件：Core 从 `components/*/lib/index.js` 装载B站与自用定时记事，并注册到 Core component registry；它们不是独立DSH bundle
+- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / idle_* / persona_get / session_get）
+- B站与定时记事的 MCP server 仍可单独注册为工具入口；这不等于组件包进入profile bundles
 - agent preset：`presets/onefish-core.patch.yml`
 
-## 不装什么
+## 暂不参与的组件
 
-QQ、B站、桌宠、语音、桥接、SnowLuma 都不参与；它们后续作为 `components/*` 可选组件接入。
+QQ、桌宠、语音、桥接、SnowLuma 当前不由 Core 装载。可选组件源码位于 `components/*`，由Core host的内部组件清单控制。
 
 ## 目录边界
 
@@ -31,14 +33,14 @@ lib/core/
 ```powershell
 cd $env:USERPROFILE\.dsh\OneFish\package\onefish-core
 npm install
-npm run setup
+npm run setup -- desktop --dry-run  # 预览：Core保留为顶层bundle，清理旧的组件顶层bundle
+npm run setup -- desktop
 # 完全退出 DSH 再打开
 ```
 
-然后在 DSH 对话窗口选择 `OneFish Core` preset，或直接开始对话。
+需要B站/定时记事工具时，再分别在对应 `components/<id>` 目录安装依赖并运行组件的 `setup`；组件安装器只注册MCP入口，不会把组件包加进顶层bundles。然后在 DSH 对话窗口选择 `OneFish Core` preset，或直接开始对话。
 
-> 这个目录是**自包含**的：核心源码在 `lib/core/`，MCP 依赖装在本包 `node_modules/`，
-> 不依赖重构前的 `surfcore-repo`。旧仓库只保留作历史/回退。
+> Core 业务代码仍在 `lib/core/`，但 OneFish DSH host 会按内部组件清单导入同一仓库中的 `components/*` 工厂；Core MCP 依赖装在本包 `node_modules/`。
 
 ## 装完跑不通：先体检
 
