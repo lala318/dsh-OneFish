@@ -4,12 +4,8 @@
  *
  *   node scripts/setup-onefish-core.mjs [profile]
  *
- * 做四件事：
- *   1. ~/.dsh/plugins/onefish-core -> OneFish/package/onefish-core
- *   2. profile/node_modules/onefish-core -> 上面的链接
- *   3. profile package.json：dependency + bundles 加 onefish-core
- *   4. profile cordis.patch.yml：挂 mcp-onefish-core（绝对路径 node + mcp-core.mjs）
- *
+ * 安装 OneFish Core 作为唯一顶层OneFish DSH插件，并清理旧组件顶层bundle。
+ * B站等组件由Core内部注册；各组件的MCP server仍由组件安装器单独配置。
  * 不删除旧 surfcore 注册；重启 DSH 后两个插件并存，便于回退。
  */
 import fs from 'node:fs';
@@ -21,9 +17,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const BUNDLE = 'onefish-core';
+const CHILD_BUNDLES = ['onefish-component-bili', 'onefish-component-self-reminder'];
+const dryRun = process.argv.includes('--dry-run') || process.argv.includes('-n');
 
 function log(message) {
-  console.log(`[setup-onefish-core] ${message}`);
+  console.log(`[setup-onefish-core]${dryRun ? ' (dry-run)' : ''} ${message}`);
 }
 
 function fatal(message) {
@@ -32,11 +30,12 @@ function fatal(message) {
 }
 
 function ensureDir(dir) {
+  if (dryRun) { log(`将创建目录：${dir}`); return; }
   fs.mkdirSync(dir, { recursive: true });
 }
 
 function backupFile(file) {
-  if (!fs.existsSync(file)) return null;
+  if (dryRun || !fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = `${file}.bak-onefish-core-${stamp}`;
   fs.copyFileSync(file, dest);
@@ -44,6 +43,10 @@ function backupFile(file) {
 }
 
 function ensureDirLink(linkPath, targetPath, label) {
+  if (dryRun) {
+    log(`将创建 ${label}：${linkPath} -> ${targetPath}`);
+    return linkPath;
+  }
   try {
     const stat = fs.lstatSync(linkPath);
     if (stat.isSymbolicLink()) {
@@ -73,6 +76,7 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, value) {
+  if (dryRun) return;
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, file);
@@ -116,6 +120,17 @@ function patchProfilePackage(profileDir, linkDir) {
     pkg.dsh.profile.bundles.push(BUNDLE);
     changed.push(`bundle added: ${BUNDLE}`);
   }
+  for (const child of CHILD_BUNDLES) {
+    if (Object.hasOwn(pkg.dependencies, child)) {
+      delete pkg.dependencies[child];
+      changed.push(`stale dependency removed: ${child}`);
+    }
+    const nextBundles = pkg.dsh.profile.bundles.filter((name) => name !== child);
+    if (nextBundles.length !== pkg.dsh.profile.bundles.length) {
+      pkg.dsh.profile.bundles = nextBundles;
+      changed.push(`stale top-level bundle removed: ${child}`);
+    }
+  }
   if (changed.length) {
     backupFile(file);
     writeJson(file, pkg);
@@ -157,12 +172,18 @@ function patchProfileMcp(profileDir) {
   ].join('\n');
 
   const next = `${text ? `${text}\n\n` : ''}${block}`;
+  if (dryRun) {
+    log(`将更新profile MCP：${file}`);
+    console.log(block);
+    return;
+  }
   backupFile(file);
   fs.writeFileSync(file, next, 'utf8');
   log(`profile MCP 已写入：${file}`);
 }
 
-let profile = process.argv[2] || '';
+const setupArgs = process.argv.slice(2);
+let profile = setupArgs.find((arg) => !arg.startsWith('-')) || '';
 if (!profile) {
   try {
     const { detectProfile } = await import('./detect-profile.mjs');

@@ -1,9 +1,10 @@
 # onefish-component-bili
 
-OneFish 的 B站 频道组件（第一版只接三件事：**看视频 / 私信 / 评论**）。
+OneFish Core 内部的 B站频道子组件（第一版只接三件事：**看视频 / 私信 / 评论**），不作为独立 DSH bundle 安装。
 
+- 运行：由 `onefish-core` 从该目录导入工厂，并注册到 Core 组件树；profile 的顶层 bundles 只保留 `onefish-core`；
 - 入站：轮询私信会话 + 评论收件箱（回复我的 / @我的），有新东西才送进 OneFish Core 日会话；
-- 出站：本组件自己的 `bili_*` MCP 工具（发私信、回评论、刷首页/热门、看视频抽帧、拉字幕/热评）；
+- 出站：本组件自己的 `bili_*` MCP 工具（发私信、回评论、刷首页/热门、看视频抽帧、拉字幕/热评）；MCP server 单独注册，但不是B站组件bundle；
 - 凭据：默认继续读旧 surfcore 的 `~/.dsh/surfcore/bili/credentials.json`，不复制进仓库、不打印、不进 prompt。
 
 ## 1. 目标字段
@@ -20,8 +21,9 @@ OneFish 的 B站 频道组件（第一版只接三件事：**看视频 / 私信 
 
 > Component 负责频道 IO 和频道工具；Core 负责人格、记忆、日会话、prompt broker。
 
-- 只通过 `ctx.onefishCore.components.register` 注册，只用 `scope.session.submit` / `scope.stateDir` / `scope.config`；
-- 不 import `onefish-core/lib/core/**`，不调 `sessionController`，不读 Core 私有配置；
+- 只导出 `MANIFEST` / `createBiliComponent()`；OneFish Core 负责注册，并只向它传入 scoped `scope`；
+- 只用 `scope.session.submit` / `scope.stateDir` / `scope.config`；
+- 不声明Cordis `apply` 插件入口，不 import `onefish-core/lib/core/**`，不调 `sessionController`，不读 Core 私有配置；
 - 组件状态只写 `scope.stateDir`；
 - 凭据只读，不写日志、不进 prompt、不落仓库。
 
@@ -88,15 +90,20 @@ npm run settings -- set-json '{"owner":{"mid":"123456"}}'
 ## 6. 安装
 
 ```powershell
+# 确保 onefish-core 已作为profile唯一的OneFish顶层bundle安装
+cd $env:USERPROFILE\.dsh\OneFish\package\onefish-core
+npm run setup -- desktop
+
+# 安装B站组件依赖并单独注册其MCP工具入口
 cd $env:USERPROFILE\.dsh\OneFish\components\bili
 npm install
 npm test
-npm run setup -- desktop --dry-run   # 先看计划
+npm run setup -- desktop --dry-run   # 预览旧bundle清理与MCP注册
 npm run setup -- desktop
 # 完全退出 DSH，再打开
 ```
 
-setup 会幂等地：链接到 `~/.dsh/plugins/onefish-component-bili`、profile `node_modules` 建链接、profile `package.json` 加 dependency+bundle、profile `cordis.patch.yml` 写 `mcp-onefish-bili`，并从旧 `bili.config.json` 取 `owner.mid/name` 做首份配置。
+B站本身不会加入profile的 `dsh.profile.bundles`；`onefish-core` 会在自己的组件注册表中加载它。安装脚本会清理旧的 `onefish-component-bili` 顶层dependency/bundle、维护独立的 `mcp-onefish-bili` 工具入口，并从旧 `bili.config.json` 取 `owner.mid/name` 做首份配置。
 
 ## 7. 已知限制（第一版）
 

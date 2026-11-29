@@ -58,6 +58,7 @@ export function createCorePaths({ home = '', repoRoot = process.cwd() } = {}) {
     stateDir,
     sessionIndexFile: path.join(stateDir, 'session-index.json'),
     idleStateFile: path.join(stateDir, 'idle-clock.json'),
+    reminderFile: path.join(stateDir, 'self-reminders.json'),
     logsDir,
     pluginLog: path.join(logsDir, 'plugin.log'),
     archiveDir: path.join(coreHome, 'archive'),

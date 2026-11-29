@@ -1,0 +1,30 @@
+{
+  "name": "onefish-component-self-reminder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OneFish self-only single-shot reminders, scheduled into the assistant session.",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js"
+  },
+  "files": [
+    "lib",
+    "scripts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "setup": "node scripts/setup-dsh.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@onefish/component-sdk": "file:../../packages/component-sdk",
+    "onefish-core": "file:../../package/onefish-core",
+    "zod": "4.6.7"
+  },
+  "license": "MIT"
+}

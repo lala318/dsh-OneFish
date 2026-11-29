@@ -95,7 +95,7 @@ try {
   const moduleUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'lib', 'index.js')).href;
   const plugin = await import(moduleUrl);
   const ctx = createCtx();
-  plugin.apply(ctx);
+  await plugin.apply(ctx);
   const api = ctx.routes.get(`prefix:${API}`);
   const configFile = path.join(temp, 'config.json');
   const personaFile = path.join(temp, 'persona.md');

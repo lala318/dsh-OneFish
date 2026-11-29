@@ -14,13 +14,13 @@
 - 桌宠
 - 未来的其它频道/工具组件
 
-组件是**独立 DSH bundle**，不是 `onefish-core` 的子目录，也不是 core 内部模块。
+组件是 OneFish Core 管理的**内部子组件**，不是独立 DSH bundle。profile 只把 `onefish-core` 注册为顶层插件；Core 插件内部直接加载组件工厂并注册到 `core.components`，不会再把组件包交给 Cordis 作为插件加载。
 
 ## 2. 边界一句话
 
 > **Component 负责频道 IO 和频道工具；Core 负责人格、记忆、日会话、prompt/reply broker。**
 
-组件只能通过 `ctx.onefishCore` 的 scoped handle 使用 Core，不能 import core 内部。
+组件只能通过 Core 生成的 scoped handle 使用 Core，不能 import core 内部。
 
 ## 3. 目录和包结构
 
@@ -39,42 +39,36 @@ OneFish/
 
 ```text
 components/<id>/
-├─ package.json
-├─ cordis.patch.yml      # DSH bundle patch
+├─ package.json          # 普通模块包，不声明 dsh.bundle
 ├─ lib/
-│  ├─ index.js           # manifest + lifecycle + apply
+│  ├─ index.js           # 导出 manifest + create<Component>() 工厂
 │  └─ mcp.mjs            # 可选：自己的 MCP server
 ├─ test/
 └─ README.md
+
+package/onefish-core/lib/index.js  # 唯一顶层 OneFish DSH 插件，装载内部组件
 ```
 
-组件的 `package.json` 必须声明 DSH bundle patch：
+组件包只声明自己的模块入口和依赖，不添加 `dsh.bundle.patch`，也不进入 profile 的 `dsh.profile.bundles`：
 
 ```json
 {
-  "name": "onefish-component-bili",
+  "name": "onefish-component-example",
   "type": "module",
+  "main": "./lib/index.js",
   "dependencies": {
     "@onefish/component-sdk": "file:../../packages/component-sdk"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": ["./cordis.patch.yml"]
-    }
   }
 }
 ```
 
+Core 插件通过固定组件注册表动态导入 `components/<id>/lib/index.js` 中的工厂；子组件不会成为 Cordis 根插件。
+
 ## 4. 接入步骤
 
-### 4.1 声明 DSH 依赖
+### 4.1 导出组件工厂
 
-```js
-export const name = 'onefish-component-bili';
-export const inject = ['onefishCore'];
-```
-
-`onefishCore` 由 OneFish Core 插件提供。组件必须等它可用后再注册。
+子组件不声明 Cordis `name` / `inject` / `apply`，也不直接向 DSH 注册。它导出 `MANIFEST` 与工厂，由 OneFish Core 作为内部组件装载。
 
 ### 4.2 定义 manifest
 
@@ -131,15 +125,15 @@ const component = {
 };
 ```
 
-### 4.4 注册
+### 4.4 暴露工厂
 
 ```js
-export async function apply(ctx) {
-  return ctx.onefishCore.components.register(component);
+export function createExampleComponent() {
+  return component;
 }
 ```
 
-`register` 会校验 manifest、apiVersion、core semver 和 id 唯一性。
+Core 的内部组件宿主动态导入这个工厂并调用 `core.components.register()`；该注册表会校验 manifest、apiVersion、core semver 和 id 唯一性。新组件需要在 `package/onefish-core/lib/index.js` 的内部组件清单中登记路径与工厂名。
 
 ## 5. Manifest 字段
 
@@ -153,7 +147,7 @@ export async function apply(ctx) {
 | `core` | 是 | Core semver range，例如 `^0.1.0` |
 | `capabilities.channel` | 否 | `{ inbound, outbound }` |
 | `capabilities.tools` | 否 | 是否有自己的 MCP 工具 |
-| `capabilities.jobs` | 否 | 是否有定时任务 |
+| `capabilities.jobs` | 否 | 是否申请 Core 管理的自用定时记事 API；`true` 时仅获得绑定本组件 ID 的 `scope.reminders` |
 | `capabilities.context` | 否 | 是否实现 `renderPrompt` |
 | `state` | 否 | 是否需要 `components/<id>/` 状态目录，默认 true |
 | `configSchema` | 否 | 组件配置字段声明 |
@@ -179,6 +173,12 @@ scope.session.current()
 scope.session.submit(envelope)
 scope.session.onOutbound(handler)
 
+// 仅 capabilities.jobs === true 时提供，所有权自动绑定 scope.id
+scope.reminders.add({ dueAt, text })
+scope.reminders.list(options)
+scope.reminders.cancel(id)
+scope.reminders.status()
+
 scope.persona.get()
 scope.persona.list()
 scope.persona.update(text)
@@ -199,7 +199,8 @@ scope.bootPack.preview()
 - `scope.id` / `componentId` 由 Core 自动提供，组件不要自己伪造；
 - `scope.config` 在 v1 是只读快照；
 - `scope.stateDir` 是组件唯一可写的目录；
-- 不要直接读取 core 的 `persona.md`、memory、session-index、archive。
+- `scope.reminders` 只在声明 `jobs: true` 时出现，且只能操作当前组件自己的单次事项；到期处理、安静窗口与会话投递由 Core 统一负责；
+- 不要直接读取 core 的 `persona.md`、memory、session-index、archive 或定时记事文件。
 
 ## 7. 入站信封
 
@@ -349,7 +350,7 @@ ONEFISH_COMPONENT_CONFIG_FILE
 组件需要模型操作频道时（尤其 QQ）：
 
 - 自己的 MCP server 放在组件包内；
-- MCP 配置由组件自己的 DSH patch 或安装流程负责；
+- MCP server 配置由组件安装流程写入profile的MCP client条目；这不意味着组件包作为独立 `dsh.profile.bundles` 注册；
 - 不要把 QQ 工具注册进 Core；
 - 工具必须是组件命名空间（例如 `qq_*`），不要和 Core 的 `memory_*` 混在一起；
 - 工具参数里的 token 不要写进日志。

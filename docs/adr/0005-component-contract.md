@@ -18,50 +18,50 @@ Core 已经能独立运行：人格、记忆、日会话、开机包、归档。
 
 ## 决策
 
-### 1. 组件是独立 DSH bundle
+### 1. 组件是 onefish-core 管理的内部子组件（2026-11-29 修订）
 
 ```text
 OneFish/
-├─ package/onefish-core/
+├─ package/onefish-core/      # profile中唯一的OneFish顶层DSH bundle
 ├─ packages/component-sdk/
 └─ components/
-   ├─ echo/
-   ├─ bili/
-   ├─ pet/
-   └─ qq/
+   ├─ bili/                   # Core内部注册的OneFish组件
+   ├─ self-reminder/
+   └─ echo/ / qq/             # 其他组件源码/测试
 ```
 
-- 组件有自己的 `package.json` / `dsh.bundle.patch`；
-- `inject: ['onefishCore']`；
-- 不 import `onefish-core/lib/core/*`；
-- 不调用 `/dsh-onefish-core/api/*`（那是设置页接口）；
-- 可以有自己的 MCP server 和 DSH 工具。
+- 子组件有自己的 `package.json`，但不声明 `dsh.bundle.patch`，也不进入profile的 `dsh.profile.bundles`；
+- Core 通过内部组件清单动态导入工厂，并调用自己的组件注册表；
+- 子组件本身不导出Cordis `name` / `inject` / `apply`；
+- 不直接调用 DSH `sessionController` 或 `/dsh-onefish-core/api/*`；
+- MCP server 可以单独注册为工具入口，但这不把组件包变成顶层DSH bundle。
 
 ### 2. Core 暴露 scoped handle
 
-`ctx.onefishCore` 只负责注册；注册后每个组件拿到自己的 handle：
+Core 在加载组件工厂后调用内部注册表；`start(scope)` 获得绑定组件 ID 的受限 handle：
 
 ```js
-const handle = ctx.onefishCore.components.register({
+const component = {
   manifest,
-  async start(scope) {},
+  async start(scope) {
+    scope.session.ensureToday();
+    scope.session.current();
+    scope.session.submit(envelope);
+    scope.session.onOutbound(handler);
+    scope.reminders.add({ dueAt, text }); // 仅 jobs 能力；所有权绑定组件 ID
+    scope.reminders.list();
+    scope.reminders.cancel(id);
+    scope.persona.get();
+    scope.memory.search();
+    scope.bootPack.preview();
+    scope.stateDir;
+    scope.config;
+  },
   async stop() {},
-  async health() {},
-});
-
-handle.id;
-handle.session.ensureToday();
-handle.session.current();
-handle.session.submit(envelope);
-handle.session.onOutbound(handler);
-handle.persona.get();
-handle.memory.search();
-handle.bootPack.preview();
-handle.stateDir;
-handle.config;
+};
 ```
 
-`componentId` 由 Core 自动补，组件不能伪造。
+`componentId` 由 Core 自动绑定，组件不能伪造或指定其他组件的记事所有权。
 
 ### 3. Manifest
 
@@ -133,7 +133,8 @@ Outbound：
 - `turn/end` 发出 outbound；
 - `outbound: auto` 才自动发给组件；
 - DSH 窗口里用户自己发起的 turn 不进入组件队列；
-- 同一日会话同一时间只允许一个 active turn。
+- 同一日会话同一时间只允许一个 active turn；
+- `jobs: true` 只授予组件所有权范围内的单次自用记事 API；Core 持久化并统一调度，最近会话活动后安静 3 分钟才按 `mode: queue` 送入当前助手会话，不走频道 outbound。
 
 ### 6. 状态和配置
 
