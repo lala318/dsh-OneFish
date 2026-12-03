@@ -91,6 +91,20 @@ async function call(handler, options = {}) {
   return res;
 }
 
+/** 递归列出临时数据根下的所有文件，用来断言“被拒的请求没留下东西”。 */
+function listFiles(root) {
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else out.push(full);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
 try {
   const moduleUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'lib', 'index.js')).href;
   const plugin = await import(moduleUrl);
@@ -200,6 +214,72 @@ try {
     const res = await call(api, { url: `${API}/idle/status` });
     assert.equal(res.statusCode, 200);
     assert.equal(typeof res.json.firedToday, 'number');
+  });
+
+  await test('POST /memory：id/status/space/supersedes 等字段不透传，id 由 Core 生成', async () => {
+    const res = await call(api, {
+      method: 'POST',
+      url: `${API}/memory`,
+      body: {
+        text: '白名单用例：只允许可写字段进入记忆',
+        id: 'mem_hijack',
+        tier: 'core',
+        importance: 1,
+        status: 'draft',
+        space: 'legacy',
+        supersedes: ['mem_other'],
+        by: 'agent',
+      },
+    });
+    assert.equal(res.statusCode, 200);
+    const entry = res.json.entry;
+    assert.notEqual(entry.id, 'mem_hijack', '客户端不能指定 id');
+    assert.equal(entry.text, '白名单用例：只允许可写字段进入记忆');
+    assert.equal(entry.tier, 'core');
+    assert.equal(entry.importance, 5, 'core 的 importance 固定为 5');
+    assert.equal(entry.status, 'active', 'status 不能被客户端指定');
+    assert.equal(entry.space, 'master', 'space 不能被客户端指定');
+    assert.deepEqual(entry.supersedes, [], 'supersedes 不能被客户端指定');
+    assert.equal(entry.by, 'owner');
+  });
+
+  await test('POST /memory：带已存在 id 不会覆盖旧条目，返回新 id', async () => {
+    const first = await call(api, { method: 'POST', url: `${API}/memory`, body: { text: '旧条目：写入后不允许被覆盖' } });
+    const oldId = first.json.entry.id;
+    const second = await call(api, {
+      method: 'POST',
+      url: `${API}/memory`,
+      body: { id: oldId, text: '新条目：应该单独存在', tier: 'active' },
+    });
+    assert.equal(second.statusCode, 200);
+    assert.notEqual(second.json.entry.id, oldId, '应返回新 id');
+
+    const list = await call(api, { url: `${API}/memory?limit=100` });
+    const rows = list.json.entries;
+    assert.equal(rows.find((row) => row.id === oldId)?.text, '旧条目：写入后不允许被覆盖', '旧条目必须原样保留');
+    assert.ok(rows.some((row) => row.text === '新条目：应该单独存在'));
+  });
+
+  await test('POST /memory/maintain：非法 day 返回 400，且不在 audit 之外落文件', async () => {
+    const before = listFiles(temp);
+    const res = await call(api, { method: 'POST', url: `${API}/memory/maintain`, body: { day: '../../x' } });
+    assert.equal(res.statusCode, 400);
+    assert.match(res.json.error, /YYYY-MM-DD/);
+    assert.ok(!fs.existsSync(path.join(temp, 'x.jsonl')), '不能写出数据根');
+    assert.deepEqual(listFiles(temp), before, '被拒的请求不应留下任何文件');
+  });
+
+  await test('POST /memory/maintain：合法 day 原样使用，缺省用当前逻辑日', async () => {
+    const sessions = await call(api, { url: `${API}/sessions` });
+    const expected = sessions.json.stats.currentDay;
+
+    const explicit = await call(api, { method: 'POST', url: `${API}/memory/maintain`, body: { day: '2026-11-15' } });
+    assert.equal(explicit.statusCode, 200);
+    assert.equal(explicit.json.day, '2026-11-15');
+
+    const implicit = await call(api, { method: 'POST', url: `${API}/memory/maintain`, body: {} });
+    assert.equal(implicit.statusCode, 200);
+    assert.equal(implicit.json.day, expected, '没给 day 时用当前逻辑日');
   });
 
   await test('角色：新建 → 切换 → 人格正文跟着换，重复/非法直接拒绝', async () => {

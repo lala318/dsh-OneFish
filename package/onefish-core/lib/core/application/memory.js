@@ -4,6 +4,7 @@
  * 存储位置和文件布局由 adapters/fs/memory-store 负责；这里只做规则和排序。
  */
 import { memoryScore, retentionOf } from '../domain/memory-score.js';
+import { normalizeDayKey } from '../domain/day.js';
 import {
   buildConsolidatePrompt,
   parseConsolidateOutput,
@@ -180,14 +181,23 @@ export function createMemoryService({ store, persona, logger = () => {}, vectorF
   }
 
   async function maintain({ day = '', now = Date.now() } = {}) {
+    // day 会进 audit 文件名：只接受 YYYY-MM-DD，别让调用方把路径带进来。
+    let logicalDay = '';
+    if (day) {
+      try {
+        logicalDay = normalizeDayKey(day);
+      } catch {
+        throw new Error('day 必须是 YYYY-MM-DD');
+      }
+    }
     const s = space();
     const decayed = s.applyDecay({ now });
     const deduped = s.dedupe({ now });
     const vector = vectorFor(s);
     const indexed = vector ? await vector.build({ force: true, now }) : { total: 0, computed: 0, reused: 0 };
-    const result = { ok: true, day, now, decayed, deduped, indexed };
-    s.writeState({ lastMaintainedDay: day, lastMaintainedAt: now });
-    s.audit(day || 'maintenance', { op: 'maintain', ...result });
+    const result = { ok: true, day: logicalDay, now, decayed, deduped, indexed };
+    s.writeState({ lastMaintainedDay: logicalDay, lastMaintainedAt: now });
+    s.audit(logicalDay || 'maintenance', { op: 'maintain', ...result });
     logger(`记忆维护：衰减 ${decayed.changed} / 休眠 ${decayed.dormant} / 去重 ${deduped.merged} / 向量 ${indexed.total}`);
     return result;
   }

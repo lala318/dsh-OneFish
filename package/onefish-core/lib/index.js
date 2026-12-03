@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCore } from './core/index.js';
-import { DEFAULT_CONFIG, normalizeConfig } from './core/index.js';
+import { DEFAULT_CONFIG, normalizeConfig, normalizeDayKey } from './core/index.js';
 import { createDshSessionAdapter } from './core/adapters/dsh/session-adapter.js';
 import { createDshCompletion } from './core/adapters/dsh/completion.js';
 import { createDshComponentBroker } from './core/adapters/dsh/component-broker.js';
@@ -461,6 +461,19 @@ export async function apply(ctx) {
     });
   }
 
+  // ── 记忆写接口的输入白名单 ──────────────────────────────────────
+  /** 设置页能写的字段；id / status / space / supersedes / by 等一律由 Core 决定。 */
+  const MEMORY_WRITE_KEYS = ['tier', 'kind', 'tags', 'importance'];
+
+  function memoryCreateInput(body) {
+    const source = isPlainObject(body) ? body : {};
+    const input = { text: typeof source.text === 'string' ? source.text : '' };
+    for (const key of MEMORY_WRITE_KEYS) {
+      if (source[key] !== undefined) input[key] = source[key];
+    }
+    return input;
+  }
+
   function route(kind, pathname, handler) {
     if (!ctx.webServer?.register) return;
     disposers.push(ctx.webServer.register({
@@ -605,8 +618,9 @@ export async function apply(ctx) {
     }
     if (pathname === `${API_PREFIX}/memory` && req.method === 'POST') {
       const body = await readBody(req);
-      if (!String(body?.text ?? '').trim()) { json(res, 400, { ok: false, error: '记忆内容不能为空' }); return; }
-      const entry = core.memory.add({ ...body, by: 'owner' });
+      const input = memoryCreateInput(body);
+      if (!input.text.trim()) { json(res, 400, { ok: false, error: '记忆内容不能为空' }); return; }
+      const entry = core.memory.add({ ...input, by: 'owner' });
       json(res, 200, { ok: true, entry });
       return;
     }
@@ -626,7 +640,18 @@ export async function apply(ctx) {
     }
     if (pathname === `${API_PREFIX}/memory/maintain` && req.method === 'POST') {
       const body = await readBody(req);
-      json(res, 200, await core.memory.maintain({ day: String(body?.day || '') }));
+      const raw = String(body?.day ?? '').trim();
+      const currentDay = String(core.session.stats().currentDay || '');
+      let day = currentDay;
+      if (raw) {
+        try {
+          day = normalizeDayKey(raw);
+        } catch {
+          json(res, 400, { ok: false, error: 'day 必须是 YYYY-MM-DD' });
+          return;
+        }
+      }
+      json(res, 200, await core.memory.maintain({ day }));
       return;
     }
     if (pathname === `${API_PREFIX}/session/bootpack` && req.method === 'GET') {
