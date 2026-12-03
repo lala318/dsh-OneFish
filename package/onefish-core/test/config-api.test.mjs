@@ -177,6 +177,31 @@ try {
     assert.ok(session.hint, '失败项要给下一步提示');
   });
 
+  await test('POST /idle/config：写入的 idleClock 必须同步回 /config', async () => {
+    const saved = await call(api, {
+      method: 'POST',
+      url: `${API}/idle/config`,
+      body: { idleClock: { enabled: true, minIdleMs: 600_000, scaleHours: 4 } },
+    });
+    assert.equal(saved.statusCode, 200);
+    assert.equal(saved.json.config.enabled, true);
+    assert.equal(saved.json.config.minIdleMs, 600_000);
+
+    const config = await call(api, { url: `${API}/config` });
+    assert.equal(config.json.config.idleClock.enabled, true, '配置页不能把空闲钟设置改回旧值');
+    assert.equal(config.json.config.idleClock.minIdleMs, 600_000);
+
+    const idle = await call(api, { url: `${API}/idle/config` });
+    assert.equal(idle.json.idleClock.enabled, true);
+    assert.equal(typeof idle.json.idleClock.scaleHours, 'number');
+  });
+
+  await test('GET /idle/status：返回今日触发次数', async () => {
+    const res = await call(api, { url: `${API}/idle/status` });
+    assert.equal(res.statusCode, 200);
+    assert.equal(typeof res.json.firedToday, 'number');
+  });
+
   await test('角色：新建 → 切换 → 人格正文跟着换，重复/非法直接拒绝', async () => {
     const created = await call(api, { method: 'POST', url: `${API}/characters`, body: { id: 'char-a', name: '角色A' } });
     assert.equal(created.statusCode, 200);

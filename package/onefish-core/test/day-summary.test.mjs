@@ -23,6 +23,7 @@ import { createDaySummarizer, chunkLines } from '../lib/core/application/day-sum
     messages: [
       { role: 'user', text: '【空闲】现在是 2026-11-20 22:00，距离上次说话已经 1 小时' },
       { role: 'user', text: '<system-reminder>The following information describes</system-reminder>' },
+      { role: 'user', text: '【定时记事】提醒我去看主人有没有早课' },
       { role: 'user', text: '我决定周五前把召回门槛修完提交' },
       { role: 'assistant', text: '记下了，周五我会问你进度。' },
     ],
@@ -32,7 +33,7 @@ import { createDaySummarizer, chunkLines } from '../lib/core/application/day-sum
   assert.match(prompts[0], /我决定周五前把召回门槛修完提交/);
   assert.match(prompts[0], /我：记下了/);
   assert.doesNotMatch(prompts[0], /助手/);
-  assert.doesNotMatch(prompts[0], /空闲|system-reminder/);
+  assert.doesNotMatch(prompts[0], /空闲|system-reminder|定时记事/);
 }
 
 // 3) 长日：分块压缩，然后合并；输出不超过 maxChars

@@ -100,6 +100,14 @@ export async function apply(ctx) {
   const disposers = [];
   const componentHandles = [];
 
+  // 配置里的分页参数要真正用上；适配器先建后配，避免启动顺序耦合。
+  if (sessionAdapter && typeof sessionAdapter.configure === 'function') {
+    sessionAdapter.configure({
+      historyPageMessages: core.config.historyPageMessages,
+      historyMaxPages: core.config.historyMaxPages,
+    });
+  }
+
   let componentBroker = null;
   if (ctx.sessionController) {
     componentBroker = createDshComponentBroker({
@@ -238,6 +246,7 @@ export async function apply(ctx) {
     Object.assign(core.config, normalized);
     // 空闲钟有自己的 configure，能立即生效；其余服务是启动时快照，只能等重启。
     try { core.idle.configure(normalized.idleClock); } catch {}
+    if (accepted.idleClock) scheduleIdleTimer();
     return {
       ok: true,
       config: core.config,
@@ -655,6 +664,8 @@ export async function apply(ctx) {
       const patch = body?.idleClock && typeof body.idleClock === 'object' ? body.idleClock : body;
       const result = core.idle.configure(patch || {});
       writeIdleConfig(result.config);
+      // 设置页两个页签共用这份配置：不写回 core.config，配置页保存时会把它改回旧值。
+      core.config.idleClock = result.config;
       scheduleIdleTimer();
       core.log(`空闲钟配置已更新：enabled=${result.config.enabled}`);
       json(res, 200, { ok: true, ...result.status });

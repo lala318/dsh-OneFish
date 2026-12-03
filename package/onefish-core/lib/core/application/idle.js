@@ -68,6 +68,7 @@ export function createIdleClockService({
       day: current?.day || '',
       idleMs: idle,
       lastActivityAt: Number(current?.lastActivityAt || 0),
+      firedToday: Number(state?.countToday || 0),
       state,
       config: cfg,
     };

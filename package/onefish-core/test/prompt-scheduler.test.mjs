@@ -98,8 +98,21 @@ try {
 
   const secondTry = await flakyScheduler.check({ allowIdle: false });
   assert.equal(secondTry.fired, false);
-  assert.equal(secondTry.reason, 'already-claimed');
+  assert.equal(secondTry.reason, 'reminders-backoff');
   assert.equal(flakyDelivered.length, 1, '记账失败不能让同一条再发一次');
+
+  // 退避/租约中的记事不能把空闲钟挡在门外
+  const idleRan = [];
+  const idleScheduler = createPromptScheduler({
+    reminders: flaky,
+    idle: { async check() { idleRan.push(1); return { fired: true, kind: 'idle' }; } },
+    session: { current: () => ({ sessionId: 's1', lastActivityAt: 0 }) },
+    now: () => now,
+    prompt: async () => ({ accepted: true }),
+  });
+  const idleFired = await idleScheduler.check({ allowIdle: true });
+  assert.equal(idleFired.fired, true, '到期但还在租约里的事项不应阻塞空闲钟');
+  assert.equal(idleRan.length, 1);
 
   console.log('✅ 共享提示调度测试通过');
 } finally {

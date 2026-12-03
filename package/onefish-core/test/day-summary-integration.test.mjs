@@ -89,6 +89,18 @@ try {
   assert.equal(core.archive.summaryStatus('2026-12-01').status, 'done');
   assert.equal(fs.existsSync(path.join(temp, 'archive', 'digests', '2026-12-01.summary.error.md')), false);
 
+  // 档案有 revision 时，readDay 要读最新那份，而不是永远读 base
+  core.archive.consolidateDay({
+    day: '2026-12-01',
+    sessionId: 'daily-1',
+    records: [
+      { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '补了一句话' }] } } },
+    ],
+  });
+  const latest = core.archive.readDay('2026-12-01');
+  assert.equal(latest.length, 1);
+  assert.match(JSON.stringify(latest[0]), /补了一句话/, 'readDay 应读到最新 revision');
+
   console.log('✅ 日摘要接线测试通过');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

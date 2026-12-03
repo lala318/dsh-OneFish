@@ -175,8 +175,10 @@ window.__ModuleLoader__.load({
         if (query) params.set("q", query);
         if (tier) params.set("tier", tier);
         const data = await api(`/memory?${params.toString()}`);
-        setMemories(data.entries || []);
+        const entries = data.entries || [];
+        setMemories(entries);
         setMemoryStats(data.stats || null);
+        return entries;
       }, []);
 
       const loadConfig = useCallback(async () => {
@@ -236,8 +238,8 @@ window.__ModuleLoader__.load({
       async function searchMemory() {
         setBusy("memory-search"); clearFlash();
         try {
-          await loadMemory(memoryQuery, memoryTier);
-          setNotice(`筛出 ${memories.length} 条`);
+          const entries = await loadMemory(memoryQuery, memoryTier);
+          setNotice(`筛出 ${entries.length} 条`);
         } catch (e) {
           setError(String(e?.message || e));
         } finally {
@@ -290,7 +292,9 @@ window.__ModuleLoader__.load({
         setBusy("memory-maintain"); clearFlash();
         try {
           const result = await api("/memory/maintain", { method: "POST", body: JSON.stringify({}) });
-          flash(`维护完成：衰减 ${result.decayed ?? result.decay ?? "已执行"}，去重 ${result.deduped ?? "—"}`);
+          const decayed = Number(result?.decayed?.changed ?? result?.decayed?.count ?? 0);
+          const deduped = Number(result?.deduped?.merged ?? result?.deduped?.count ?? 0);
+          flash(`维护完成：衰减 ${decayed} 条，去重 ${deduped} 条`);
           await loadMemory(memoryQuery, memoryTier);
         } catch (e) {
           setError(String(e?.message || e));
