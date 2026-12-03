@@ -564,9 +564,12 @@ export function createSessionService({
     if (activeSessionId && activeSessionId === entry.sessionId) {
       throw new Error(`cannot consolidate active day ${day}; seal it first`);
     }
-    const summaryBroken = Boolean(daySummarizer && archive && typeof archive.summaryStatus === 'function'
-      && archive.summaryStatus(day).status === 'failed');
-    if (!force && !summaryBroken && entry.status === 'consolidated' && entry.archivePath && entry.consolidatedAt) {
+    const summaryState = daySummarizer && archive && typeof archive.summaryStatus === 'function'
+      ? archive.summaryStatus(day).status
+      : 'done';
+    // 摘要缺失（没生成过 / 上次失败）也算没整理完；summaryAt 有值表示已确认处理过。
+    const summaryNeeded = Boolean(daySummarizer && archive) && !entry.summaryAt && summaryState !== 'done';
+    if (!force && !summaryNeeded && entry.status === 'consolidated' && entry.archivePath && entry.consolidatedAt) {
       return { ...entry, skipped: true };
     }
     const inflightKey = `${day}|${entry.sessionId}`;
@@ -617,7 +620,7 @@ export function createSessionService({
       if (daySummarizer && archive && result.count > 0 && (force || !updated.summaryAt)) {
         try {
           const existing = typeof archive.readSummary === 'function' ? archive.readSummary(day) : null;
-          const needSummary = force || summaryBroken || !existing || existing.sourceHash !== result.sourceHash;
+          const needSummary = force || summaryNeeded || !existing || existing.sourceHash !== result.sourceHash;
           if (needSummary) {
             const messages = normalizeRecords(records);
             const text = await daySummarizer.summarize({
