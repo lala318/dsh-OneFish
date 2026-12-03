@@ -75,10 +75,3 @@ export function createEchoComponent() {
 
   return component;
 }
-
-export const name = 'onefish-component-echo';
-export const inject = ['onefishCore'];
-
-export async function apply(ctx) {
-  return ctx.onefishCore.components.register(createEchoComponent());
-}

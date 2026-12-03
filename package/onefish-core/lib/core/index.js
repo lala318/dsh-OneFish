@@ -123,21 +123,8 @@ export function createCore({
     logger,
     config,
   });
-  // 对外只暴露注册/查询/停止；broker 的 setSubmit 和未脱敏的 record 留在 Core 内部。
-  const componentApi = Object.freeze({
-    apiVersion: 1,
-    register: (component) => components.register(component),
-    list: () => components.list(),
-    health: (componentId) => components.health(componentId),
-    stop: (componentId) => components.stop(componentId),
-    // 兼容旧写法 ctx.onefishCore.components.register(...)
-    components: Object.freeze({
-      register: (component) => components.register(component),
-      list: () => components.list(),
-      health: (componentId) => components.health(componentId),
-      stop: (componentId) => components.stop(componentId),
-    }),
-  });
+  // 组件只作为 OneFish Core 的内部子组件装载，不再有对外注册入口；
+  // broker 的 setSubmit 和未脱敏的 record 都留在 Core 内部。
 
   function health() {
     return {
@@ -164,7 +151,7 @@ export function createCore({
     try { logger(line); } catch {}
   }
 
-  return { paths, config, persona, memory, session, archive, bootPack, recall, idle, reminders, scheduler, embedding, components, componentApi, health, log };
+  return { paths, config, persona, memory, session, archive, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
 }
 
 export { createCorePaths, resolveCoreHome } from './adapters/fs/paths.js';

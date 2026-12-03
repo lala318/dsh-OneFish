@@ -159,7 +159,7 @@ Outbound：
 | `packages/component-sdk` | 已实现 manifest / envelope 校验 |
 | `components/echo` | 已实现，作为契约假组件 |
 | Core component registry | 已实现 manifest / lifecycle / scoped handle |
-| `onefishCore` Cordis service | 已实现 `ctx.provide` |
+| Core 内部组件宿主 | 已实现：`registerChildComponents` 动态导入工厂，不再是 Cordis 插件 |
 | DSH component broker | 已实现 FIFO / turn 聚合 / tool admission / outbound |
 | Core 组件设置 UI | v1 不提供；组件自己管理配置 |
 | echo 安装到 live DSH | 未安装；先用单元测试验证 |
