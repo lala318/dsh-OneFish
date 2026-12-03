@@ -31,7 +31,7 @@ DSH 已经提供了拆分所需的能力：
 
 | preset | 角色 | 工具面 |
 | --- | --- | --- |
-| `onefish-core` | 对话、记忆、频道、记事、编排 | 人格、记忆、频道、记事、待办、询问主人、压缩、**只读 `read`**、联网搜索、**会话编排工具** |
+| `onefish-core` | 对话、记忆、频道、记事、编排 | 人格、记忆、频道、记事、待办、询问主人、压缩、**只读 `read` / `read_image`**、联网搜索、**会话编排工具** |
 | `onefish-work` | 执行主人交代的具体任务 | 人格（工作版）、压缩、`read` / `write` / `edit`、`glob` / `grep`、`pwsh` / `bash`、后台任务、完整 web、待办 |
 
 原则：
@@ -47,7 +47,7 @@ DSH 已经提供了拆分所需的能力：
 - `persona`、`tool-ask-user`、`tool-todo`、compaction 组；
 - 四个 MCP：`onefish-core`（记忆/人格/会话状态）、`onefish-bili`、`onefish-self-reminder`、`onefish-web-search`；
 - 联网搜索：自定义 MCP 的 `web_search`（Bing），不装 DSH 原生 `tool-web`；
-- `tool-fs` 的 **`read` 一个工具**（`write` / `edit` / `apply_patch` / `read_image` 全部关闭）；
+- `tool-fs` 的 **`read` + `read_image`**（`write` / `edit` / `apply_patch` 全部关闭）；
 - 新增的会话编排工具（见 §4）。
 
 移除：
@@ -59,7 +59,7 @@ DSH 已经提供了拆分所需的能力：
 - `tool-web`（整个移除：不装原生搜索/抓取）；
 - 自定义 MCP 里的 `web_fetch`（见 §5）。
 
-保留 `read` 的理由：回答“这个文件里写了什么”“这个配置项是什么”这类对话级问题，不值得开一个工作会话；只读也不破坏“OneFish 不动手”的边界。`read` 拿到的内容仍然只是原文，不因此获得写权限。
+保留 `read` / `read_image` 的理由：回答“这个文件里写了什么”“这张图是什么”这类对话级问题，不值得开一个工作会话；只读也不破坏“OneFish 不动手”的边界。两者拿到的内容仍然只是原文/图片，不因此获得写权限；`read_image` 需要当前模型声明图像输入且挂载了附件存储。
 
 ### 3. 工作会话的定位
 
@@ -165,11 +165,11 @@ MCP 进程拿不到 `sessionController`，只能走 HTTP/鉴权或直接改会�
 
 ### D. OneFish 连 `read` 也不要（否决）
 
-回答文件内容这类问题必须开工作会话，成本和延迟都不划算；只读本身不破坏“不动手”的边界。
+回答文件内容或图片这类问题必须开工作会话，成本和延迟都不划算；只读本身不破坏“不动手”的边界。
 
 ## 验收标准
 
-- `onefish-core` 的 preset 里不再出现 `glob` / `grep` / `pwsh` / `bash` / `job_*` / `subagent` / `tool-web`，只保留 `read`；
+- `onefish-core` 的 preset 里不再出现 `glob` / `grep` / `pwsh` / `bash` / `job_*` / `subagent` / `tool-web`，只保留 `read` / `read_image`；
 - 新开的 OneFish 会话看不到写文件和执行命令的工具，看得到 `work_*`；
 - 标准 preset 和工作会话看不到 `work_*`；
 - `work_start` 能建出 `Work · …` 会话、在指定目录里跑 `onefish-work`，并把任务送进去；
