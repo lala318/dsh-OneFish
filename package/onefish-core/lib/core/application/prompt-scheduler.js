@@ -76,25 +76,43 @@ export function createPromptScheduler({
             reason: 'self-reminder',
           });
           if (result?.accepted === false) throw new Error(result.error || 'DSH prompt was rejected');
-          const marked = await reminders.markDelivered(batch.batchId, { at: now() });
-          if (marked.count !== batch.items.length) {
-            logger(`定时记事投递状态不完整：${batch.batchId}（${marked.count}/${batch.items.length}）`);
-          }
-          logger(`定时记事已送入会话：${current.sessionId}（${marked.count} 条）`);
-          return {
-            fired: true,
-            kind: 'reminder',
-            sessionId: current.sessionId,
-            count: marked.count,
-            ids: batch.items.map((item) => item.id),
-            requestId: batch.batchId,
-            text,
-          };
         } catch (error) {
+          // 这一批没送出去，退回 scheduled 重试。
           await reminders.markFailed(batch.batchId, error, { at: now(), retryMs });
           logger(`定时记事投递失败，将重试：${error?.message ?? error}`);
           return { fired: false, reason: 'prompt-failed', error: String(error?.message ?? error), requestId: batch.batchId };
         }
+
+        // 投递已经成功。之后的记账失败不能回滚成「未投递」，否则同一条会被再发一次。
+        let marked = { count: 0 };
+        let bookkeepingError = '';
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          try {
+            marked = await reminders.markDelivered(batch.batchId, { at: now() });
+            bookkeepingError = '';
+            break;
+          } catch (error) {
+            bookkeepingError = String(error?.message ?? error);
+            if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 120 * attempt));
+          }
+        }
+        if (bookkeepingError) {
+          logger(`定时记事已投递但记账失败：${batch.batchId}（${bookkeepingError}）`);
+        }
+        if (marked.count !== batch.items.length) {
+          logger(`定时记事投递状态不完整：${batch.batchId}（${marked.count}/${batch.items.length}）`);
+        }
+        logger(`定时记事已送入会话：${current.sessionId}（${marked.count} 条）`);
+        return {
+          fired: true,
+          kind: 'reminder',
+          sessionId: current.sessionId,
+          count: marked.count,
+          ids: batch.items.map((item) => item.id),
+          requestId: batch.batchId,
+          text,
+          ...(bookkeepingError ? { bookkeepingError } : {}),
+        };
       }
 
       if (!allowIdle || !idle.check) return { fired: false, reason: 'no-due-reminders' };

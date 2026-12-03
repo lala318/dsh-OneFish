@@ -126,6 +126,18 @@ try {
   assert.equal(adapter.createCount, 1);
   assert.equal(adapter.injected.length, 2, 'ensureToday 不应重复注入开机包或时间戳');
 
+  // 上次进程死在注入中间：injecting 过期后要能回到 pending，而不是卡一整天
+  const indexPath = path.join(temp, 'state', 'session-index.json');
+  const brokenIndex = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  brokenIndex.active.bootPackStatus = 'injecting';
+  brokenIndex.active.bootPackInjectingAt = now - 5 * 60_000;
+  brokenIndex.active.bootPackAt = 0;
+  brokenIndex.active.bootPackChars = 0;
+  fs.writeFileSync(indexPath, `${JSON.stringify(brokenIndex, null, 2)}\n`, 'utf8');
+  const recovered = await core.session.ensureToday();
+  assert.equal(recovered.bootPackStatus, 'pending', 'stale injecting 要恢复成 pending');
+  assert.equal(recovered.bootPackInjectingAt, 0);
+
   core.session.noteActivity('session-test-1', { type: 'user/message' });
   assert.equal(core.session.current().eventCount, 1);
 
@@ -188,6 +200,54 @@ try {
   assert.deepEqual(adapter.archived, ['session-test-1', 'session-test-2']);
   assert.equal(core.session.stats().active, false);
   assert.equal(core.session.stats().retired, 1);
+
+  // 回收不等于丢掉：补整理会把那天写进档案并跑完记忆/摘要
+  await core.session.runPending();
+  const retiredEntry = core.session.status().recent.find((item) => item.day === '2026-11-14');
+  assert.equal(retiredEntry.status, 'consolidated');
+  assert.ok(fs.existsSync(retiredEntry.archivePath), '回收后的那天也要有档案');
+  assert.ok(retiredEntry.consolidatedAt > 0);
+  assert.equal(core.session.stats().consolidated, 2);
+
+  // 派生步骤失败：退回 pending 并允许重试（旧代码会永久标成已整理）
+  const temp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-session-retry-'));
+  let failConsolidate = true;
+  const adapter2 = {
+    createCount: 0,
+    async createDaily() { this.createCount += 1; return { sessionId: `retry-${this.createCount}`, workspaceAttached: true }; },
+    async injectContext() { return { seq: 1 }; },
+    async history() {
+      return [{ event: { type: 'user/message', seq: 1, at: now, data: { role: 'user', content: [{ type: 'text', text: '重试测试' }] } } }];
+    },
+    async archive() {},
+  };
+  try {
+    now = new Date(2026, 10, 15, 12, 0, 0, 0).getTime();
+    const retryCore = createCore({
+      home: temp2,
+      repoRoot: path.resolve(import.meta.dirname, '../..'),
+      sessionAdapter: adapter2,
+      memoryConsolidator: async () => { if (failConsolidate) throw new Error('model down'); },
+      now: () => now,
+      config: { autoConsolidate: false, consolidateOnBootstrap: false, rolloverHour: 4, workspacePath: temp2, workspaceTitle: 'onefish' },
+    });
+    await retryCore.session.ensureToday();
+    now = new Date(2026, 10, 16, 12, 0, 0, 0).getTime();
+    await retryCore.session.ensureToday();
+    const incomplete = await retryCore.session.consolidateDay('2026-11-15');
+    assert.equal(incomplete.incomplete, true);
+    assert.match(incomplete.failures.join(' '), /记忆提炼/);
+    assert.equal(retryCore.session.status().recent.find((item) => item.day === '2026-11-15').status, 'pending');
+
+    failConsolidate = false;
+    const retried = await retryCore.session.consolidateDay('2026-11-15');
+    assert.equal(retried.status, 'consolidated');
+    const retriedEntry = retryCore.session.status().recent.find((item) => item.day === '2026-11-15');
+    assert.ok(retriedEntry.memoryConsolidatedAt > 0);
+    assert.ok(retriedEntry.consolidatedAt > 0);
+  } finally {
+    fs.rmSync(temp2, { recursive: true, force: true });
+  }
 
   console.log('✅ 日会话生命周期测试通过');
 } finally {

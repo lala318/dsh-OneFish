@@ -45,6 +45,7 @@ function normalizeEntry(entry) {
       ? entry.bootPackStatus
       : (Number(entry.bootPackAt || 0) > 0 ? 'injected' : ''),
     bootPackError: typeof entry.bootPackError === 'string' ? entry.bootPackError : '',
+    bootPackInjectingAt: Number(entry.bootPackInjectingAt || 0),
     lastTimestampTurn: Number(entry.lastTimestampTurn || 0),
     lastTimestampAt: Number(entry.lastTimestampAt || 0),
     timestampInjectingTurn: Number(entry.timestampInjectingTurn || 0),
@@ -63,7 +64,12 @@ function normalizeEntry(entry) {
     digestPath: typeof entry.digestPath === 'string' ? entry.digestPath : '',
     sourceHash: typeof entry.sourceHash === 'string' ? entry.sourceHash : '',
     consolidatedAt: Number(entry.consolidatedAt || 0),
+    // 派生步骤各自记账：只有都成功才允许把整天的状态写成 consolidated。
+    memoryMaintainedAt: Number(entry.memoryMaintainedAt || 0),
+    memoryConsolidatedAt: Number(entry.memoryConsolidatedAt || 0),
+    summaryAt: Number(entry.summaryAt || 0),
     archivedAt: Number(entry.archivedAt || 0),
+    retiredAt: Number(entry.retiredAt || 0),
     lastError: typeof entry.lastError === 'string' ? entry.lastError : '',
     attempts: Number(entry.attempts || 0),
   };
@@ -77,11 +83,14 @@ function normalizeState(raw) {
   const recent = [];
   for (const item of Array.isArray(raw.recent) ? raw.recent : []) {
     const entry = normalizeEntry(item);
-    if (!entry || seen.has(entry.day)) continue;
-    seen.add(entry.day);
+    if (!entry) continue;
+    // 同一天可能有两条：手动回收的旧会话 + 当天重建的新会话。按 day+sessionId 去重。
+    const key = `${entry.day}|${entry.sessionId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     recent.push(entry);
   }
-  recent.sort((a, b) => b.day.localeCompare(a.day));
+  recent.sort((a, b) => b.day.localeCompare(a.day) || (b.sealedAt || 0) - (a.sealedAt || 0));
   return { version: 1, active, recent };
 }
 
@@ -113,16 +122,20 @@ export function createSessionIndexStore({ paths }) {
       sealedAt: Number(sealedAt) || Date.now(),
       status,
     };
-    state.recent = [sealed, ...state.recent.filter((item) => item.day !== sealed.day)]
-      .sort((a, b) => b.day.localeCompare(a.day));
+    // 同一天的旧条目只要还没整理就必须留着（回收后可能当天又建了新会话）；
+    // 已经整理过的同日旧条目可以丢掉，避免重复堆积。
+    state.recent = [sealed, ...state.recent.filter((item) => item.sessionId !== sealed.sessionId
+      && (item.day !== sealed.day || !item.consolidatedAt))]
+      .sort((a, b) => b.day.localeCompare(a.day) || (b.sealedAt || 0) - (a.sealedAt || 0));
     state.active = null;
     write(state);
     return sealed;
   }
 
-  function updateRecent(day, patch = {}) {
+  function updateRecent(day, patch = {}, { sessionId = '' } = {}) {
     const state = read();
-    const index = state.recent.findIndex((item) => item.day === day);
+    const wanted = String(sessionId || '').trim();
+    const index = state.recent.findIndex((item) => item.day === day && (!wanted || item.sessionId === wanted));
     if (index === -1) return null;
     state.recent[index] = normalizeEntry({ ...state.recent[index], ...patch });
     write(state);
@@ -143,11 +156,19 @@ export function createSessionIndexStore({ paths }) {
     return state.recent.find((item) => item.day === day) || null;
   }
 
+  function findBySession(sessionId) {
+    const id = String(sessionId || '').trim();
+    if (!id) return null;
+    const state = read();
+    if (state.active?.sessionId === id) return state.active;
+    return state.recent.find((item) => item.sessionId === id) || null;
+  }
+
   function removeRecent(day) {
     const state = read();
     state.recent = state.recent.filter((item) => item.day !== day);
     write(state);
   }
 
-  return { read, write, setActive, sealActive, updateActive, updateRecent, find, removeRecent };
+  return { read, write, setActive, sealActive, updateActive, updateRecent, find, findBySession, removeRecent };
 }

@@ -68,7 +68,20 @@ export function createDshCompletion({
     throw new Error(`记忆整理会话超时：${sessionId}`);
   }
 
-  async function complete({ system = '', user = '' } = {}) {
+  /**
+   * 跑一次一次性补全，返回助手文本。
+   *
+   * 调用方有两种写法：`complete(promptString)`（日摘要）和
+   * `complete({ system, user })`（记忆提炼）。这里统一收口，避免某一边
+   * 传字符串时被解构成两个空字段、发出一条空白 prompt。
+   */
+  async function complete(input = {}) {
+    const request = typeof input === 'string' ? { user: input } : (input && typeof input === 'object' ? input : {});
+    const system = String(request.system || '').trim();
+    const user = String(request.user || '').trim();
+    const promptText = [system, user].filter(Boolean).join('\n\n');
+    if (!promptText) throw new Error('completion prompt is empty');
+
     let workspaceId = '';
     let workspaceEntity = null;
     if (workspaceRegistry) {
@@ -107,7 +120,7 @@ export function createDshCompletion({
         sessionId,
         requestId: randomUUID(),
         mode: 'queue',
-        content: [{ type: 'text', text: `${system}\n\n${user}` }],
+        content: [{ type: 'text', text: promptText }],
       }, AbortSignal.timeout(Math.max(10_000, Number(timeoutMs) || 180_000)));
       return await waitForAnswer(sessionId);
     } finally {
