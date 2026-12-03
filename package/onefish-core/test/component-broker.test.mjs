@@ -19,7 +19,7 @@ const core = {
 const components = {
   get(id) {
     return id === 'echo' ? {
-      manifest: { id: 'echo', capabilities: { channel: { outbound: 'auto' } } },
+      manifest: { id: 'echo', capabilities: { channel: { outbound: 'auto' }, context: true } },
       component: { renderPrompt: (envelope) => `echo:${envelope.channelKey}` },
     } : null;
   },
@@ -123,7 +123,7 @@ const compactBroker = createDshComponentBroker({
   components: {
     get(id) {
       return id === 'qq' ? {
-        manifest: { id: 'qq', capabilities: { channel: { outbound: 'tool' } } },
+        manifest: { id: 'qq', capabilities: { channel: { outbound: 'tool' }, context: true } },
         component: { renderPrompt: () => '【QQ 私聊 1｜未读 1】' },
       } : null;
     },
@@ -140,5 +140,88 @@ assert.match(compactPrompts[0].content[0].text, /【频道】private:1/);
 assert.match(compactPrompts[0].content[0].text, /【来源】qq/);
 assert.match(compactPrompts[0].content[0].text, /【QQ 私聊 1｜未读 1】/);
 assert.match(compactPrompts[0].content[0].text, /【消息】hi/);
+
+// 同一个 requestId 重复提交只投递一次
+const dedupePrompts = [];
+const dedupeOutbound = [];
+const dedupeBroker = createDshComponentBroker({
+  core,
+  sessionController: { async prompt(request) { dedupePrompts.push(request); return { accepted: true }; } },
+  components: {
+    get: () => ({ manifest: { id: 'e', capabilities: { channel: { outbound: 'auto' } } }, component: {} }),
+    emitOutbound: (id, event) => dedupeOutbound.push(event),
+  },
+});
+const d1 = await dedupeBroker.submit('e', { channelKey: 'c', requestId: 'dup-1', text: '一次' });
+const d2 = await dedupeBroker.submit('e', { channelKey: 'c', requestId: 'dup-1', text: '一次' });
+assert.deepEqual(d1, d2);
+assert.equal(dedupePrompts.length, 1, '重复 requestId 不能再发一条 prompt');
+dedupeBroker.handleEvent({ id: 's1' }, { type: 'turn/start' });
+dedupeBroker.handleEvent({ id: 's1' }, { type: 'turn/end' });
+
+// 用户自己在界面里发的 turn：不能算成组件的回复
+const externalPrompts = [];
+const externalOutbound = [];
+const externalBroker = createDshComponentBroker({
+  core,
+  sessionController: { async prompt(request) { externalPrompts.push(request); return { accepted: true }; } },
+  components: {
+    get: () => ({ manifest: { id: 'e', capabilities: { channel: { outbound: 'auto' } } }, component: {} }),
+    emitOutbound: (id, event) => externalOutbound.push(event),
+  },
+});
+await externalBroker.submit('e', { channelKey: 'c', requestId: 'ext-1', text: '组件发的' });
+const sentText = externalPrompts[0].content[0].text;
+// 用户插话：splice 里不是我们刚发的 prompt
+externalBroker.handleEvent({ id: 's1' }, {
+  type: 'agent/inbox/spliced',
+  data: { target: 'next-turn', inserted: [{ content: [{ type: 'text', text: '用户自己敲的话' }] }] },
+});
+externalBroker.handleEvent({ id: 's1' }, { type: 'turn/start' });
+externalBroker.handleEvent({ id: 's1' }, {
+  type: 'assistant/message',
+  data: { message: { content: [{ type: 'text', text: '用户那轮的回复' }] } },
+});
+externalBroker.handleEvent({ id: 's1' }, { type: 'turn/end' });
+assert.equal(externalOutbound.length, 0, '用户自己的 turn 不能发给频道');
+
+// 队列没被卡住：下一条组件消息还能发
+await externalBroker.submit('e', { channelKey: 'c', requestId: 'ext-2', text: '再来一条' });
+assert.equal(externalPrompts.length, 2);
+assert.match(sentText, /【消息】组件发的/);
+
+// 匹配 splice 时正常认领这一轮
+externalBroker.handleEvent({ id: 's1' }, {
+  type: 'agent/inbox/spliced',
+  data: { target: 'next-turn', inserted: [{ content: [{ type: 'text', text: externalPrompts[1].content[0].text }] }] },
+});
+externalBroker.handleEvent({ id: 's1' }, { type: 'turn/start' });
+externalBroker.handleEvent({ id: 's1' }, {
+  type: 'assistant/message',
+  data: { message: { content: [{ type: 'text', text: '给频道的回复' }] } },
+});
+externalBroker.handleEvent({ id: 's1' }, { type: 'turn/end' });
+assert.equal(externalOutbound.length, 1);
+assert.equal(externalOutbound[0].text, '给频道的回复');
+
+// 看门狗：等不到 turn/end 时回一条 error 并让队列继续
+const timeoutPrompts = [];
+const timeoutOutbound = [];
+const timeoutBroker = createDshComponentBroker({
+  core,
+  sessionController: { async prompt(request) { timeoutPrompts.push(request); return { accepted: true }; } },
+  components: {
+    get: () => ({ manifest: { id: 'e', capabilities: { channel: { outbound: 'auto' } } }, component: {} }),
+    emitOutbound: (id, event) => timeoutOutbound.push(event),
+  },
+  autoTimeoutMs: 20,
+});
+await timeoutBroker.submit('e', { channelKey: 'c', requestId: 'wd-1', text: '没人收尾' });
+await new Promise((resolve) => setTimeout(resolve, 60));
+assert.equal(timeoutOutbound.length, 1);
+assert.equal(timeoutOutbound[0].kind, 'error');
+assert.match(timeoutOutbound[0].text, /超时/);
+await timeoutBroker.submit('e', { channelKey: 'c', requestId: 'wd-2', text: '下一条' });
+assert.equal(timeoutPrompts.length, 2, '超时后队列还能继续');
 
 console.log('✅ 组件消息 broker 测试通过');
