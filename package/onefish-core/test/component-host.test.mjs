@@ -9,6 +9,7 @@ const entries = [
   { id: 'bili', url: 'bili-entry', factory: 'createBiliComponent' },
   { id: 'self-reminder', url: 'reminder-entry', factory: 'createSelfReminderComponent' },
   { id: 'broken', url: 'broken-entry', factory: 'createBrokenComponent' },
+  { id: 'mislabeled', url: 'mislabeled-entry', factory: 'createMislabeledComponent' },
 ];
 const core = {
   components: {
@@ -25,12 +26,19 @@ const core = {
 const result = await registerChildComponents({
   core,
   entries,
-  importer: async (entry) => ({ [entry.factory]: () => ({ manifest: { id: entry.id } }) }),
+  importer: async (entry) => ({
+    [entry.factory]: () => ({
+      manifest: { id: entry.id === 'mislabeled' ? 'someone-else' : entry.id },
+    }),
+  }),
   logger: (line) => logs.push(line),
 });
-assert.deepEqual(calls, ['bili', 'self-reminder', 'broken']);
+assert.deepEqual(calls, ['bili', 'self-reminder', 'broken'], '清单 id 不一致的组件不能注册');
 assert.deepEqual(result.loaded, ['bili', 'self-reminder']);
-assert.deepEqual(result.failed, [{ id: 'broken', error: 'startup failed' }]);
+assert.equal(result.failed.length, 2);
+assert.deepEqual(result.failed[0], { id: 'broken', error: 'startup failed' });
+assert.equal(result.failed[1].id, 'mislabeled');
+assert.match(result.failed[1].error, /清单不一致/);
 assert.equal(result.handles.length, 3);
 assert.ok(logs.some((line) => line.includes('子组件已注册：bili')));
 assert.ok(logs.some((line) => line.includes('子组件启动失败 broken')));

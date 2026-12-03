@@ -123,7 +123,21 @@ export function createCore({
     logger,
     config,
   });
-  const componentApi = { apiVersion: 1, components };
+  // 对外只暴露注册/查询/停止；broker 的 setSubmit 和未脱敏的 record 留在 Core 内部。
+  const componentApi = Object.freeze({
+    apiVersion: 1,
+    register: (component) => components.register(component),
+    list: () => components.list(),
+    health: (componentId) => components.health(componentId),
+    stop: (componentId) => components.stop(componentId),
+    // 兼容旧写法 ctx.onefishCore.components.register(...)
+    components: Object.freeze({
+      register: (component) => components.register(component),
+      list: () => components.list(),
+      health: (componentId) => components.health(componentId),
+      stop: (componentId) => components.stop(componentId),
+    }),
+  });
 
   function health() {
     return {

@@ -138,9 +138,9 @@ Outbound：
 
 ### 6. 状态和配置
 
-- 组件状态：`~/.dsh/onefish-data/components/<id>/`
-- 组件配置：组件自己的 `<stateDir>/config.json`（Core 不代管）
-- 组件不能读写 core 的 persona / memory / session-index。
+- 组件状态：`~/.dsh/onefish-data/components/<id>/`；声明 `state: false` 的组件不分配目录，`scope.stateDir` 为 `''`；
+- 组件配置：组件自己的 `<stateDir>/config.json`（Core 不代管）；`scope.config` 是深冻结的只读快照；
+- 组件对 core 的 persona / memory 只有只读接口（`get` / `list` / `block` / `search` / `blocks`），没有写入接口；session-index / archive 完全不开放。
 
 ### 7. 版本和隔离
 
