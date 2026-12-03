@@ -11,7 +11,6 @@
 import { dayKeyOf, normalizeDayKey, shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { timestampText } from '../domain/timestamp.js';
-import { userMessageText } from './recall.js';
 import { normalizeRecords } from '../domain/consolidation.js';
 
 function safeLimit(value, fallback = 20, max = 100) {
@@ -38,15 +37,6 @@ export function createSessionService({
   const options = { ...DEFAULT_CONFIG, ...config };
   let ensureInflight = null;
   const consolidateInflight = new Map();
-  // 只在本进程里盯住首轮：system/message 落盘前不许写 developer/message。
-  const surfaceReady = new Set();
-  // 每个会话最近一次打开的 turn/step：user/message 自带的事件里没有 turn/step，
-  // 召回注入时要用这一个；进程重启后由下一个 step/start 重新学习。
-  const openStep = new Map();
-  // 每轮最多注入一次召回；同一 turn 里后续 step 不再插。
-  const recallTurn = new Map();
-  // 本进程里正在注入开机包的会话；用来区分「真的在写」和「上次死在 injecting」。
-  const bootPackBusy = new Set();
 
   function currentDay() {
     return dayKeyOf(now(), { rolloverHour: options.rolloverHour });
@@ -136,242 +126,109 @@ export function createSessionService({
     }
   }
 
-  async function applyBootPack(entry, { turn, step } = {}) {
-    if (!bootPack || !adapter || typeof adapter.injectContext !== 'function') {
-      return { ...entry, bootPackStatus: 'skipped', bootPackAt: now(), bootPackChars: 0, bootPackError: 'boot pack unavailable' };
-    }
-    if (entry?.bootPackStatus === 'injected') return entry;
-    const turnNo = Number(turn);
-    const stepNo = Number(step);
-    if (!Number.isSafeInteger(turnNo) || turnNo < 0 || !Number.isSafeInteger(stepNo) || stepNo < 0) {
-      logger(`开机包跳过：${entry?.sessionId || '?'} 没有 open turn/step，不写入非法 developer/message`);
-      return {
-        ...entry,
-        bootPackStatus: 'skipped',
-        bootPackAt: now(),
-        bootPackChars: 0,
-        bootPackError: 'no open turn/step',
-      };
-    }
-    try {
-      const text = bootPack.build({ day: entry.day, workspace: entry });
-      const injected = await adapter.injectContext(entry.sessionId, text, { turn: turnNo, step: stepNo });
-      if (injected?.skipped) {
-        logger(`开机包跳过：${entry.sessionId} ${injected.reason || 'open turn/step 不可用'}`);
-        return {
-          ...entry,
-          bootPackStatus: 'skipped',
-          bootPackAt: now(),
-          bootPackChars: 0,
-          bootPackError: String(injected.reason || 'open turn/step 不可用'),
-        };
-      }
-      logger(`开机包已注入：${entry.day} / ${entry.sessionId}（${text.length} 字，turn ${turnNo}/step ${stepNo}）`);
-      return {
-        ...entry,
-        bootPackStatus: 'injected',
-        bootPackAt: now(),
-        bootPackChars: text.length,
-        bootPackError: '',
-      };
-    } catch (error) {
-      logger(`开机包注入失败 ${entry.sessionId}：${error?.message ?? error}`);
-      return {
-        ...entry,
-        bootPackStatus: 'failed',
-        bootPackAt: 0,
-        bootPackChars: 0,
-        bootPackError: String(error?.message ?? error),
-        lastError: String(error?.message ?? error),
-      };
-    }
-  }
-
-  /** 在 open step 内一次性注入开机包（可选）和本轮时间戳。 */
-  async function applyTurnContext(entry, { turn, step } = {}) {
-    const turnNo = Number(turn);
-    const stepNo = Number(step);
-    if (!adapter || typeof adapter.injectContext !== 'function') {
-      return { ...entry, bootPackStatus: entry.bootPackStatus === 'pending' ? 'skipped' : entry.bootPackStatus, bootPackError: 'adapter unavailable' };
-    }
-    const bootPending = entry.bootPackStatus === 'pending' || entry.bootPackStatus === 'injecting';
-    const timestampDue = options.timestamp?.enabled !== false
-      && stepNo === 1
-      && turnNo !== Number(entry.lastTimestampTurn || 0);
-    if (!bootPending && !timestampDue) return entry;
-
-    const bootText = bootPending
-      ? (bootPack ? bootPack.build({ day: entry.day, workspace: entry }) : '')
-      : '';
-    const parts = [];
-    if (bootText) parts.push(bootText);
-    if (timestampDue) parts.push(timestampText(now()));
-    const text = parts.filter(Boolean).join('\n\n');
-    if (!text) {
-      return {
-        ...entry,
-        ...(bootPending ? { bootPackStatus: 'skipped', bootPackAt: now(), bootPackChars: 0, bootPackError: 'boot pack unavailable' } : {}),
-        ...(timestampDue ? { timestampInjectingTurn: 0, timestampError: 'timestamp text empty' } : {}),
-      };
-    }
-
-    const injected = await adapter.injectContext(entry.sessionId, text, { turn: turnNo, step: stepNo });
-    if (injected?.skipped) {
-      return {
-        ...entry,
-        ...(bootPending ? { bootPackStatus: 'skipped', bootPackAt: now(), bootPackChars: 0, bootPackError: String(injected.reason || 'open turn/step 不可用') } : {}),
-        ...(timestampDue ? { timestampInjectingTurn: 0, timestampError: String(injected.reason || 'open turn/step 不可用') } : {}),
-      };
-    }
-    return {
-      ...entry,
-      ...(bootPending ? {
-        bootPackStatus: 'injected',
-        bootPackAt: now(),
-        bootPackChars: bootText.length,
-        bootPackError: '',
-      } : {}),
-      ...(timestampDue ? {
-        lastTimestampTurn: turnNo,
-        lastTimestampAt: now(),
-        timestampInjectingTurn: 0,
-        timestampError: '',
-      } : {}),
-    };
-  }
-
-  /** 首轮等 system/message 落盘后再注入开机包和时间戳，避免在它之前写坏 DSH 会话。 */
   /**
-   * 用户消息落地后，把最相关的旧记忆补一条 developer/message 到当前 open step。
-   * 纯同步打分（不走向量），注入失败只记日志，不影响这一轮回复。
+   * 在 agent/pre-step 里调用：返回要插到本轮用户消息前面的上下文片段。
+   *
+   * DSH 会在 projectToolUpdates 里丢弃「不属于工具更新」的 developer/message，
+   * 所以开机包/时间戳/召回不能再走 developer/message；这里只产出片段，由 Host
+   * 在 pre-step 里作为 user 消息提前注入。
    */
-  async function applyRecall(sessionId, data = {}) {
-    if (!recall || typeof recall.build !== 'function') return null;
-    if (!adapter || typeof adapter.injectContext !== 'function') return null;
-    const text = userMessageText({ data });
-    let built = null;
-    try {
-      const timeoutMs = Math.max(100, Number(options.recall?.timeoutMs) || 600);
-      built = await Promise.race([
-        recall.build({ text }),
-        new Promise((resolve) => {
-          const timer = setTimeout(() => resolve({ text: '', items: [], reason: 'timeout' }), timeoutMs);
-          if (typeof timer.unref === 'function') timer.unref();
-        }),
-      ]);
-    } catch (error) {
-      logger(`记忆召回构建失败：${error?.message ?? error}`);
-      return null;
-    }
-    if (!built?.text) return null;
-    const open = openStep.get(sessionId);
-    if (!open) return null;
-    const turnNo = Number(open.turn);
-    if (options.recall?.skipFirstTurn !== false && turnNo <= 1) return null;
-    if (recallTurn.get(sessionId) === turnNo) return null;
-    try {
-      const injected = await adapter.injectContext(sessionId, built.text, { turn: turnNo, step: Number(open.step) });
-      if (injected?.skipped) {
-        logger(`记忆召回跳过：${sessionId} ${injected.reason || 'open turn/step 不可用'}`);
-        return null;
+  async function prepareContext({ sessionId = '', turn = 0, step = 0, userText = '', hasUserMessage = false } = {}) {
+    const id = String(sessionId || '').trim();
+    if (!id || !hasUserMessage) return null;
+    const state = index.read();
+    const active = state.active;
+    if (!active || active.sessionId !== id) return null;
+    const turnNo = Number(turn);
+    const stepNo = Number(step);
+    if (!Number.isSafeInteger(turnNo) || turnNo < 1 || !Number.isSafeInteger(stepNo) || stepNo !== 1) return null;
+
+    const at = now();
+    const parts = [];
+    const patch = {};
+
+    const staleInjecting = active.bootPackStatus === 'injecting'
+      && at - Number(active.bootPackInjectingAt || 0) > 60_000;
+    const bootPending = active.bootPackStatus === 'pending'
+      || staleInjecting
+      || (active.bootPackStatus === 'failed' && !active.bootPackAt);
+    if (bootPending) {
+      const text = bootPack ? bootPack.build({ day: active.day, workspace: active }) : '';
+      if (text) {
+        parts.push({ kind: 'boot', text });
+        patch.bootPackStatus = 'injecting';
+        patch.bootPackInjectingAt = at;
+        patch.bootPackError = '';
+      } else {
+        patch.bootPackStatus = 'skipped';
+        patch.bootPackAt = at;
+        patch.bootPackChars = 0;
+        patch.bootPackError = 'boot pack unavailable';
       }
-      recallTurn.set(sessionId, turnNo);
-      index.updateActive({
-        lastRecallTurn: turnNo,
-        lastRecallAt: now(),
-        lastRecallChars: built.text.length,
-        lastRecallError: '',
-      });
-      logger(`记忆召回已注入：turn ${turnNo} / ${built.items?.length || 0} 条`);
-      return injected;
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      index.updateActive({ lastRecallError: message });
-      logger(`记忆召回注入失败：${message}`);
-      return null;
     }
+
+    const recallDue = recall
+      && typeof recall.build === 'function'
+      && Number(active.lastRecallTurn || 0) !== turnNo
+      && (options.recall?.skipFirstTurn === false || turnNo > 1);
+    if (recallDue) {
+      const skip = typeof recall.skipReason === 'function' ? recall.skipReason(userText) : '';
+      if (!skip) {
+        try {
+          const timeoutMs = Math.max(100, Number(options.recall?.timeoutMs) || 600);
+          const built = await Promise.race([
+            recall.build({ text: userText }),
+            new Promise((resolve) => {
+              const timer = setTimeout(() => resolve({ text: '', items: [], reason: 'timeout' }), timeoutMs);
+              if (typeof timer.unref === 'function') timer.unref();
+            }),
+          ]);
+          if (built?.text) {
+            parts.push({ kind: 'recall', text: built.text });
+            patch.lastRecallTurn = turnNo;
+            patch.lastRecallAt = at;
+            patch.lastRecallChars = built.text.length;
+            patch.lastRecallError = '';
+            logger(`记忆召回已准备：turn ${turnNo} / ${built.items?.length || 0} 条`);
+          }
+        } catch (error) {
+          patch.lastRecallError = String(error?.message ?? error);
+          logger(`记忆召回构建失败：${patch.lastRecallError}`);
+        }
+      }
+    }
+
+    // 时间戳放在最后：它离用户消息最近，模型最容易把“现在”对上这句话。
+    if (options.timestamp?.enabled !== false
+      && turnNo !== Number(active.lastTimestampTurn || 0)
+      && turnNo !== Number(active.timestampInjectingTurn || 0)) {
+      parts.push({ kind: 'time', text: timestampText(at) });
+      patch.lastTimestampTurn = turnNo;
+      patch.lastTimestampAt = at;
+      patch.timestampInjectingTurn = 0;
+      patch.timestampError = '';
+    }
+
+    if (Object.keys(patch).length) index.updateActive(patch);
+    if (!parts.length) return null;
+    return { parts, entry: index.read().active };
   }
 
-  async function handleEvent(sessionId, event = {}) {
+  /** pre-step 注入的开机包真正落盘后，把状态从 injecting 改成 injected。 */
+  function confirmBootPack({ sessionId = '', chars = 0 } = {}) {
     const id = String(sessionId || '').trim();
     if (!id) return null;
-    const type = String(event?.type || event?.event?.type || '').trim();
     const state = index.read();
-    if (!state.active || state.active.sessionId !== id) return null;
-    const data = event?.data || event?.event?.data || {};
-    const turn = Number(data.turn);
-    const step = Number(data.step);
-    if (type === 'step/start' && Number.isSafeInteger(turn) && turn >= 0 && Number.isSafeInteger(step) && step >= 0) {
-      openStep.set(id, { turn, step });
-    }
-    if (type === 'user/message') return applyRecall(id, data);
-    if (type !== 'step/start' && type !== 'system/message') return null;
-    if (!Number.isSafeInteger(turn) || !Number.isSafeInteger(step) || turn < 0 || step < 0) return null;
-
     const active = state.active;
-    const bootPending = active.bootPackStatus === 'pending';
-    // DSH 要求 system/message 是会话 surface 的第一条；首轮先等它落下来，
-    // 否则日志冷加载会报 system/message requires a protected first surface head。
-    if (type === 'system/message') surfaceReady.add(id);
-    if (type === 'step/start' && turn <= 1 && !surfaceReady.has(id)) return null;
-    const timestampDue = options.timestamp?.enabled !== false
-      && step === 1
-      && turn !== Number(active.lastTimestampTurn || 0)
-      && turn !== Number(active.timestampInjectingTurn || 0);
-    if (!bootPending && !timestampDue) return null;
-
-    // 先写 injecting，避免同一个 step 的重复事件并发注入两次。
-    const patch = {};
-    if (bootPending) {
-      patch.bootPackStatus = 'injecting';
-      patch.bootPackError = '';
-      patch.bootPackInjectingAt = now();
-      bootPackBusy.add(id);
-    }
-    if (timestampDue) patch.timestampInjectingTurn = turn;
-    const injecting = index.updateActive(patch);
-    if (!injecting) {
-      bootPackBusy.delete(id);
-      return null;
-    }
-
-    try {
-      const updated = await applyTurnContext(injecting, { turn, step });
-      const next = {};
-      if (bootPending) {
-        next.bootPackStatus = updated.bootPackStatus;
-        next.bootPackAt = updated.bootPackAt;
-        next.bootPackChars = updated.bootPackChars;
-        next.bootPackError = updated.bootPackError || '';
-        next.bootPackInjectingAt = 0;
-        if (updated.lastError) next.lastError = updated.lastError;
-      }
-      if (timestampDue) {
-        next.lastTimestampTurn = updated.lastTimestampTurn || injecting.lastTimestampTurn || 0;
-        next.lastTimestampAt = updated.lastTimestampAt || injecting.lastTimestampAt || 0;
-        next.timestampInjectingTurn = updated.timestampInjectingTurn || 0;
-        next.timestampError = updated.timestampError || '';
-      }
-      if (updated.timestampError) next.timestampError = updated.timestampError;
-      return index.updateActive(next);
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      // 事件 publish 期间 append 会被 DSH 拒绝；这是可重试状态，不要永久失败。
-      const retryable = /cannot reenter|another append is being published/i.test(message);
-      logger(`开机包/时间戳 step/start 注入${retryable ? '延后重试' : '失败'} ${id}：${message}`);
-      const next = { timestampInjectingTurn: 0, timestampError: message };
-      if (bootPending) {
-        next.bootPackStatus = retryable ? 'pending' : 'failed';
-        next.bootPackAt = 0;
-        next.bootPackChars = 0;
-        next.bootPackError = message;
-        next.bootPackInjectingAt = 0;
-        if (!retryable) next.lastError = message;
-      }
-      return index.updateActive(next);
-    } finally {
-      bootPackBusy.delete(id);
-    }
+    if (!active || active.sessionId !== id) return null;
+    if (active.bootPackStatus === 'injected') return active;
+    return index.updateActive({
+      bootPackStatus: 'injected',
+      bootPackAt: now(),
+      bootPackChars: Math.max(0, Number(chars) || active.bootPackChars || 0),
+      bootPackError: '',
+      bootPackInjectingAt: 0,
+    });
   }
 
   async function createDaily(day, workspace = null) {
@@ -465,7 +322,6 @@ export function createSessionService({
         const injectingAt = Number(active.bootPackInjectingAt || 0);
         const staleInjecting = active.bootPackStatus === 'injecting'
           && !active.bootPackAt
-          && !bootPackBusy.has(active.sessionId)
           && (!injectingAt || now() - injectingAt > 60_000);
         if ((active.bootPackStatus === 'failed' && !active.bootPackAt) || staleInjecting) {
           active = index.updateActive({
@@ -480,13 +336,8 @@ export function createSessionService({
           // 下一个 step/start 仍可安全注入（不能回到第一轮，但至少不丢内容）。
           active = index.updateActive({ bootPackError: 'waiting for next open step' }) || active;
         } else if (!active.bootPackStatus && !active.bootPackAt) {
-          const injected = await applyBootPack(active, {});
-          active = index.updateActive({
-            bootPackStatus: injected.bootPackStatus,
-            bootPackAt: injected.bootPackAt,
-            bootPackChars: injected.bootPackChars,
-            bootPackError: injected.bootPackError || '',
-          }) || injected;
+          // 旧数据没有状态：置成 pending，交给下一次 pre-step 注入。
+          active = index.updateActive({ bootPackStatus: 'pending', bootPackError: '' }) || active;
         }
         return { ...active, created: false, reused: true };
       }
@@ -765,8 +616,8 @@ export function createSessionService({
     seal,
     archiveDay,
     consolidateDay,
-    applyBootPack,
-    handleEvent,
+    prepareContext,
+    confirmBootPack,
     runPending,
     retire,
     noteActivity,

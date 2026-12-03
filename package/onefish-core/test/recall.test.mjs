@@ -35,9 +35,15 @@ function makeAdapter() {
   };
 }
 
+let coreCase = 0;
 function createTestCore(adapter, config = {}) {
+  // 每个用例独立的数据根：session-index 会记 lastTimestampTurn / lastRecallTurn，
+  // 共用目录会让后面的用例误以为“这一轮已经注入过”。
+  coreCase += 1;
+  const home = path.join(temp, `case-${coreCase}`);
+  fs.mkdirSync(home, { recursive: true });
   return createCore({
-    home: temp,
+    home,
     repoRoot: path.resolve(import.meta.dirname, '../..'),
     sessionAdapter: adapter,
     now: () => now,
@@ -45,7 +51,7 @@ function createTestCore(adapter, config = {}) {
       autoConsolidate: false,
       consolidateOnBootstrap: false,
       rolloverHour: 4,
-      workspacePath: temp,
+      workspacePath: home,
       workspaceTitle: 'onefish',
       ...config,
     },
@@ -107,60 +113,75 @@ test('召回服务：词面兜底阈值太高时不注入', async () => {
   assert.equal(built.reason, 'no-hit');
 });
 
-test('会话注入：user/message 落到当前 open step；同轮只注入一次；首轮跳过', async () => {
+test('会话注入：首轮不召回，第二轮注入一次，同轮不重复', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter);
   core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'] });
   const entry = await core.session.ensureToday();
   const id = entry.sessionId;
 
-  // 首轮：system/message → 开机包；user/message 不召回
-  await core.session.handleEvent(id, { type: 'system/message', data: { turn: 1, step: 1 } });
-  await core.session.handleEvent(id, { type: 'step/start', data: { turn: 1, step: 1 } });
-  await core.session.handleEvent(id, { type: 'user/message', data: { content: [{ type: 'text', text: '考研数一 2027 怎么安排' }] } });
-  assert.equal(adapter.injected.filter((item) => item.text.includes('【记忆召回】')).length, 0, '首轮不召回');
+  const first = await core.session.prepareContext({
+    sessionId: id, turn: 1, step: 1, userText: '考研数一 2027 怎么安排', hasUserMessage: true,
+  });
+  assert.deepEqual(first.parts.map((part) => part.kind), ['boot', 'time'], '首轮只有开机包和时间戳');
+  core.session.confirmBootPack({ sessionId: id, chars: first.parts[0].text.length });
 
-  // 第二轮：先 step/start 打开 turn 2，再来用户消息
-  const before = adapter.injected.length;
-  await core.session.handleEvent(id, { type: 'step/start', data: { turn: 2, step: 1 } });
-  await core.session.handleEvent(id, { type: 'user/message', data: { content: [{ type: 'text', text: '考研数一 2027 怎么安排' }] } });
-  const recalls = adapter.injected.slice(before).filter((item) => item.text.includes('【记忆召回】'));
-  assert.equal(recalls.length, 1, '第二轮应该注入一次召回');
-  assert.equal(recalls[0].options.turn, 2);
-  assert.equal(recalls[0].options.step, 1);
-  assert.match(recalls[0].text, /2027 年 12 月/);
+  const second = await core.session.prepareContext({
+    sessionId: id, turn: 2, step: 1, userText: '考研数一 2027 怎么安排', hasUserMessage: true,
+  });
+  assert.deepEqual(second.parts.map((part) => part.kind), ['recall', 'time']);
+  assert.match(second.parts[0].text, /【记忆召回】/);
+  assert.match(second.parts[0].text, /2027 年 12 月/);
+  assert.equal(core.session.current().lastRecallTurn, 2);
 
-  // 同一轮第二句：不再注入
-  await core.session.handleEvent(id, { type: 'user/message', data: { content: [{ type: 'text', text: '2027 考研数一真题什么时候开始刷' }] } });
-  const after = adapter.injected.filter((item) => item.text.includes('【记忆召回】'));
-  assert.equal(after.length, 1, '同一轮只召回一次');
+  const again = await core.session.prepareContext({
+    sessionId: id, turn: 2, step: 1, userText: '2027 考研数一真题什么时候开始刷', hasUserMessage: true,
+  });
+  assert.equal(again, null, '同一轮只召回一次');
 });
 
-test('会话注入：没有 open step 时安静跳过，不抛错', async () => {
+test('会话注入：非活动会话、非首 step、短消息/前缀不召回', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter);
   core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'] });
   const entry = await core.session.ensureToday();
-  const result = await core.session.handleEvent(entry.sessionId, {
-    type: 'user/message',
-    data: { content: [{ type: 'text', text: '考研数一 2027 怎么安排' }] },
+  const id = entry.sessionId;
+  const first = await core.session.prepareContext({
+    sessionId: id, turn: 1, step: 1, userText: '第一天', hasUserMessage: true,
   });
-  assert.equal(result, null);
-  assert.equal(adapter.injected.length, 0);
+  core.session.confirmBootPack({ sessionId: id, chars: first.parts[0].text.length });
+
+  assert.equal(await core.session.prepareContext({
+    sessionId: 'another-session', turn: 2, step: 1, userText: '考研数一 2027', hasUserMessage: true,
+  }), null, '非活动日会话不注入');
+  assert.equal(await core.session.prepareContext({
+    sessionId: id, turn: 2, step: 2, userText: '考研数一 2027', hasUserMessage: true,
+  }), null, '只在本轮第一个 step 注入');
+
+  const short = await core.session.prepareContext({
+    sessionId: id, turn: 2, step: 1, userText: '嗯', hasUserMessage: true,
+  });
+  assert.deepEqual(short.parts.map((part) => part.kind), ['time'], '短消息只补时间戳');
+
+  const prefixed = await core.session.prepareContext({
+    sessionId: id, turn: 3, step: 1, userText: '【空闲】现在是 2026-11-19 22:50', hasUserMessage: true,
+  });
+  assert.deepEqual(prefixed.parts.map((part) => part.kind), ['time'], '注入前缀不触发召回');
 });
 
-test('会话注入：注入失败只记录，不影响事件处理', async () => {
+test('会话注入：召回构建失败只记录，不影响时间戳', async () => {
   const adapter = makeAdapter();
-  adapter.injectContext = async () => { throw new Error('session append failed'); };
   const core = createTestCore(adapter);
   core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'] });
   const entry = await core.session.ensureToday();
-  await core.session.handleEvent(entry.sessionId, { type: 'step/start', data: { turn: 2, step: 1 } });
-  const result = await core.session.handleEvent(entry.sessionId, {
-    type: 'user/message',
-    data: { content: [{ type: 'text', text: '考研数一 2027 怎么安排' }] },
+  const first = await core.session.prepareContext({
+    sessionId: entry.sessionId, turn: 1, step: 1, userText: '第一天', hasUserMessage: true,
   });
-  assert.equal(result, null);
-  const state = core.session.current();
-  assert.match(String(state.lastRecallError || ''), /session append failed/);
+  core.session.confirmBootPack({ sessionId: entry.sessionId, chars: first.parts[0].text.length });
+  core.recall.build = async () => { throw new Error('recall failed'); };
+  const prepared = await core.session.prepareContext({
+    sessionId: entry.sessionId, turn: 2, step: 1, userText: '考研数一 2027 怎么安排', hasUserMessage: true,
+  });
+  assert.deepEqual(prepared.parts.map((part) => part.kind), ['time']);
+  assert.match(String(core.session.current().lastRecallError || ''), /recall failed/);
 });

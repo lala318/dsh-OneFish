@@ -162,10 +162,12 @@ export function createDshSessionAdapter({
   }
 
   /**
-   * 把开机包作为 developer/message 注入日会话；不产生 user turn。
+   * 把一段文本作为 developer/message 写进日会话。
    *
-   * DSH v4 要求 developer/message 匹配一个已经打开的 turn/step。这里不再
-   * 猜 turn=1/step=1；没有显式 open turn/step 时安全跳过，由调用方记录。
+   * @deprecated 不要再给开机包/时间戳/召回用：DSH 的 projectToolUpdates 会丢弃
+   * 所有「不属于工具更新」的 developer/message，它们在轨迹里可见但模型看不到。
+   * 文本上下文统一走 `context-injector.js` 的 agent/pre-step 注入。
+   * 保留这个方法只给需要写工具更新块的调用方；DSH v4 要求匹配 open turn/step。
    */
   async function injectContext(sessionId, text, { turn, step } = {}) {
     if (!text || !String(text).trim()) throw new Error('boot pack text is empty');
