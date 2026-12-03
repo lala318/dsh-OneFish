@@ -44,6 +44,16 @@ export const DEFAULT_CONFIG = Object.freeze({
     cooldownMaxMs: 90 * 60 * 1000,
   },
   components: {},
+  // 工作会话编排：OneFish 不直接干活，通过 work_* 工具把任务交给 onefish-work 会话。
+  work: {
+    enabled: true,
+    preset: 'onefish-work',
+    defaultCwd: '',
+    maxActive: 2,
+    resultMaxChars: 1200,
+    waitMaxMs: 90000,
+    notifyOwner: true,
+  },
 });
 
 function clampInt(value, fallback, min, max) {
@@ -109,6 +119,19 @@ export function normalizeConfig(raw = {}) {
       ...DEFAULT_CONFIG.idleClock,
       ...(source.idleClock && typeof source.idleClock === 'object' ? source.idleClock : {}),
       enabled: source.idleClock?.enabled === true,
+    },
+    work: {
+      ...DEFAULT_CONFIG.work,
+      ...(source.work && typeof source.work === 'object' ? source.work : {}),
+      enabled: source.work?.enabled !== false,
+      preset: typeof source.work?.preset === 'string' && source.work.preset.trim()
+        ? source.work.preset.trim()
+        : DEFAULT_CONFIG.work.preset,
+      defaultCwd: typeof source.work?.defaultCwd === 'string' ? source.work.defaultCwd.trim() : '',
+      maxActive: clampInt(source.work?.maxActive, DEFAULT_CONFIG.work.maxActive, 1, 5),
+      resultMaxChars: clampInt(source.work?.resultMaxChars, DEFAULT_CONFIG.work.resultMaxChars, 200, 4000),
+      waitMaxMs: clampInt(source.work?.waitMaxMs, DEFAULT_CONFIG.work.waitMaxMs, 5000, 90000),
+      notifyOwner: source.work?.notifyOwner !== false,
     },
   };
 }

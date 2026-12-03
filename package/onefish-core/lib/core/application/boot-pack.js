@@ -146,7 +146,9 @@ export function createBootPackService({ persona, memory, archive, config = DEFAU
       '- 人格卡、核心记忆和主动记忆已经在本开机包里；不需要每轮重复调用 persona_get。',
       '- 需要更多记忆时用 mcp__onefish-core__memory_search；全量历史用 mcp__onefish-core__memory_archive_search。',
       '- 写/改/删记忆用 mcp__onefish-core__memory_add / memory_update / memory_delete；列表用 memory_list。',
-      '- 不要声称完成了没有执行的操作；涉及本地文件/命令时，以真实工具结果为准。',
+      '- 你不写文件、不跑命令：需要查代码、改文件、跑命令、跑测试、操作电脑时，用 work_start 交给工作会话；普通文件内容和图片可以用 read / read_image 直接看。',
+      '- 工作会话看不到这段对话，task 里要写清工作目录、目标、验收标准；完成后会自动通知你，细节用 work_read 查。',
+      '- 不要声称完成了没有执行的操作；转述工作会话的结果时以它的真实输出为准。',
     ].join('\n'));
 
     blocks.push('【此刻】今天第一次打开日会话。');

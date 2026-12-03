@@ -18,6 +18,7 @@ import { createDshSessionAdapter } from './core/adapters/dsh/session-adapter.js'
 import { createDshCompletion } from './core/adapters/dsh/completion.js';
 import { createDshComponentBroker } from './core/adapters/dsh/component-broker.js';
 import { registerChildComponents } from './core/adapters/dsh/component-host.js';
+import { createWorkSessionTools } from './work-sessions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -26,7 +27,7 @@ const API_PREFIX = '/dsh-onefish-core/api';
 const VERSION = '0.1.0';
 
 export const name = 'onefish-core';
-export const inject = ['webServer', 'connection', 'sessionController'];
+export const inject = ['webServer', 'connection', 'sessionController', 'tools'];
 
 /**
  * DSH 0.2.x 的 sessionController.prompt(request, signal) 要求显式 AbortSignal；
@@ -136,6 +137,16 @@ export async function apply(ctx) {
     });
     componentHandles.push(...componentLoad.handles);
   }
+
+  // 工作会话编排：工具只对 onefish-core preset 可见（运行时按 agent 记录判断）。
+  const workTools = createWorkSessionTools({
+    core,
+    ctx,
+    sessionController: ctx.sessionController,
+    workspaceRegistry,
+    logger: (...args) => core.log(...args),
+  });
+  const disposeWorkTools = workTools.register();
 
   function json(res, code, value) {
     try {
@@ -736,6 +747,7 @@ export async function apply(ctx) {
             });
           }
           componentBroker?.handleEvent(session, event || {});
+          workTools.handleEvent(session, event || {});
         } catch (error) {
           core.log(`会话事件处理失败：${error?.message ?? error}`);
         }
@@ -794,6 +806,7 @@ export async function apply(ctx) {
       for (const handle of componentHandles.splice(0)) {
         try { Promise.resolve(handle?.stop?.()).catch((error) => core.log(`子组件停止失败：${error?.message ?? error}`)); } catch {}
       }
+      try { disposeWorkTools?.(); } catch {}
       for (const dispose of disposers.splice(0)) { try { dispose?.(); } catch {} }
     });
   }

@@ -1,0 +1,709 @@
+/**
+ * 工作会话编排（Host 层）。
+ *
+ * OneFish 不再自己写文件/跑命令；需要落地执行时，用这里的工具把任务交给
+ * 一个 `onefish-work` preset 的独立 DSH 会话。本模块负责：
+ *   - 注册 work_* / session_list 工具（只对 onefish-core preset 可见）；
+ *   - 创建、驱动、读取、停止工作会话；
+ *   - 记录归属，防止 OneFish 操作别人创建的会话；
+ *   - 监听工作会话的 turn/end，把结果摘要 followup 回创建者。
+ *
+ * 不放进 core/domain 或 application：这里需要 DSH 的 sessionController / agents /
+ * tools，属于宿主半边；也不做成 component —— component 的 scoped handle 碰不到这些服务。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { contentText } from './core/domain/consolidation.js';
+import { usableMessages } from './core/domain/day-messages.js';
+
+const STATE_FILE = 'work-sessions.json';
+const MAX_ITEMS = 60;
+const MAX_TASK_CHARS = 8000;
+const MAX_MESSAGE_CHARS = 8000;
+const ACTIVE_STATUSES = new Set(['starting', 'running']);
+
+function clip(text, max) {
+  const value = String(text ?? '').trim();
+  if (!value || value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - 1))}…`;
+}
+
+function oneLine(text, max = 120) {
+  return clip(String(text ?? '').replace(/\s+/g, ' '), max);
+}
+
+function deriveTitle(task) {
+  const first = String(task ?? '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
+  return oneLine(first.replace(/^#+\s*/, ''), 40) || '未命名任务';
+}
+
+function messageText(event) {
+  const data = event?.data && typeof event.data === 'object' ? event.data : {};
+  const message = data.message && typeof data.message === 'object' ? data.message : data;
+  return contentText(message.content ?? data.content ?? message.text ?? data.text).trim();
+}
+
+function eventOf(record) {
+  return record && typeof record === 'object' && record.event && typeof record.event === 'object'
+    ? record.event
+    : record;
+}
+
+function abortFor(signal, timeoutMs) {
+  const signals = [];
+  if (signal) signals.push(signal);
+  if (Number(timeoutMs) > 0) signals.push(AbortSignal.timeout(Math.max(1000, Number(timeoutMs))));
+  if (!signals.length) return undefined;
+  return signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+}
+
+function statusLabel(status) {
+  return ({ starting: '启动中', running: '运行中', done: '已完成', failed: '失败', stopped: '已停止' })[status] || status || '未知';
+}
+
+export function createWorkSessionTools({
+  core,
+  ctx,
+  sessionController = null,
+  workspaceRegistry = null,
+  now = () => Date.now(),
+  logger = () => {},
+} = {}) {
+  const work = core?.config?.work || {};
+  const workflowEnabled = work.enabled !== false;
+  const file = path.join(core?.paths?.stateDir || process.cwd(), STATE_FILE);
+  const agents = () => {
+    try { return ctx?.get?.('agents') ?? ctx?.agents ?? null; } catch { return null; }
+  };
+  const agentPresets = () => {
+    try { return ctx?.get?.('agentPresets') ?? ctx?.agentPresets ?? null; } catch { return null; }
+  };
+  const controller = () => sessionController || (() => {
+    try { return ctx?.get?.('sessionController') ?? ctx?.sessionController ?? null; } catch { return null; }
+  })();
+
+  let queue = Promise.resolve();
+  let trackedCache = null;
+  const lastTexts = new Map();
+  const notifying = new Set();
+
+  // ── 状态文件 ──────────────────────────────────────────────────
+  function emptyState() {
+    return { version: 1, items: [] };
+  }
+
+  function normalizeItem(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = String(raw.id || '').trim();
+    if (!id) return null;
+    return {
+      id,
+      ownerSessionId: String(raw.ownerSessionId || ''),
+      callId: String(raw.callId || ''),
+      title: String(raw.title || ''),
+      cwd: String(raw.cwd || ''),
+      workspaceId: String(raw.workspaceId || ''),
+      preset: String(raw.preset || ''),
+      task: String(raw.task || '').slice(0, 500),
+      createdAt: Number(raw.createdAt) || 0,
+      updatedAt: Number(raw.updatedAt) || 0,
+      status: ['starting', 'running', 'done', 'failed', 'stopped'].includes(raw.status) ? raw.status : 'running',
+      lastTurn: Number(raw.lastTurn) || 0,
+      lastNotifiedTurn: Number(raw.lastNotifiedTurn) || 0,
+      lastNotifiedAt: Number(raw.lastNotifiedAt) || 0,
+      lastAssistant: String(raw.lastAssistant || '').slice(0, 4000),
+      lastError: String(raw.lastError || '').slice(0, 500),
+      pendingNotice: String(raw.pendingNotice || '').slice(0, 4000),
+      archivedAt: Number(raw.archivedAt) || 0,
+    };
+  }
+
+  function readState() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const items = Array.isArray(raw?.items) ? raw.items.map(normalizeItem).filter(Boolean) : [];
+      return { version: 1, items };
+    } catch {
+      return emptyState();
+    }
+  }
+
+  function writeState(state) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${now()}.tmp`;
+    const kept = state.items.filter((item) => ACTIVE_STATUSES.has(item.status) || item.pendingNotice || !item.lastNotifiedAt);
+    const finished = state.items
+      .filter((item) => !kept.includes(item))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_ITEMS);
+    const items = [...kept, ...finished].sort((a, b) => b.updatedAt - a.updatedAt);
+    fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, items }, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmp, file);
+    trackedCache = null;
+    return { version: 1, items };
+  }
+
+  /** 串行化读-改-写，避免并发工具调用互相覆盖。 */
+  function mutate(fn) {
+    const run = queue.then(() => {
+      const state = readState();
+      const result = fn(state);
+      writeState(state);
+      return result;
+    });
+    queue = run.then(() => {}, () => {});
+    return run;
+  }
+
+  function tracked() {
+    if (!trackedCache) {
+      trackedCache = new Set(readState().items.filter((item) => ACTIVE_STATUSES.has(item.status)).map((item) => item.id));
+    }
+    return trackedCache;
+  }
+
+  function findItem(id) {
+    return readState().items.find((item) => item.id === id) || null;
+  }
+
+  function callerSession(exec) {
+    const id = String(exec?.agent?.session?.id || '').trim();
+    if (!id) throw new Error('无法确定当前会话，拒绝执行');
+    return id;
+  }
+
+  function ownedItem(state, sessionId, ownerSessionId) {
+    const id = String(sessionId || '').trim();
+    if (!id) throw new Error('sessionId 不能为空');
+    const item = state.items.find((row) => row.id === id);
+    if (!item) throw new Error(`没有找到工作会话：${id}`);
+    if (item.ownerSessionId !== ownerSessionId) throw new Error('只能操作自己派出的工作会话');
+    return item;
+  }
+
+  function activeCount(state) {
+    return state.items.filter((item) => ACTIVE_STATUSES.has(item.status)).length;
+  }
+
+  function defaultCwd() {
+    const configured = String(work.defaultCwd || '').trim();
+    if (configured) return path.resolve(configured);
+    const dshHome = path.dirname(core?.paths?.home || process.cwd());
+    return path.join(dshHome, 'OneFish-work');
+  }
+
+  function resolveCwd(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return defaultCwd();
+    return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(defaultCwd(), raw);
+  }
+
+  async function ensureWorkspace(cwd) {
+    if (!workspaceRegistry) return null;
+    try {
+      if (typeof workspaceRegistry.resolveByPath === 'function') {
+        const found = await workspaceRegistry.resolveByPath(cwd);
+        if (found) return found;
+      }
+      if (typeof workspaceRegistry.create === 'function') {
+        return await workspaceRegistry.create(cwd, path.basename(cwd) || 'work');
+      }
+    } catch (error) {
+      logger(`工作区准备失败 ${cwd}：${error?.message ?? error}`);
+    }
+    return null;
+  }
+
+  function parseMessages(records) {
+    const rows = [];
+    for (const record of Array.isArray(records) ? records : []) {
+      const event = eventOf(record);
+      const type = String(event?.type || '');
+      if (type !== 'user/message' && type !== 'assistant/message') continue;
+      const text = messageText(event);
+      if (!text) continue;
+      rows.push({
+        role: type === 'user/message' ? '用户' : '助手',
+        text,
+        at: Number(event?.time || event?.data?.at || 0),
+      });
+    }
+    return usableMessages(rows, {});
+  }
+
+  async function latestAssistant(sessionId) {
+    const sc = controller();
+    if (!sc || typeof sc.events !== 'function') return '';
+    try {
+      const page = await sc.events({
+        address: { kind: 'session', sessionId },
+        maxMessages: 50,
+      }, AbortSignal.timeout(15000));
+      const rows = parseMessages(page?.records).filter((row) => row.role === '助手');
+      return rows.length ? rows[rows.length - 1].text : '';
+    } catch (error) {
+      logger(`读取工作会话输出失败 ${sessionId}：${error?.message ?? error}`);
+      return '';
+    }
+  }
+
+  function sessionRow(item) {
+    return [
+      item.id,
+      item.title || '(无标题)',
+      item.cwd || '',
+      statusLabel(item.status),
+      item.updatedAt ? new Date(item.updatedAt).toLocaleString() : '',
+      item.lastAssistant ? oneLine(item.lastAssistant, 80) : '',
+    ].filter(Boolean).join(' | ');
+  }
+
+  function buildNotice(item, status, text) {
+    return [
+      `【工作会话完成】${item.title || item.id}`,
+      `会话：${item.id}`,
+      `状态：${statusLabel(status)}`,
+      '',
+      clip(text, Number(work.resultMaxChars) || 1200) || '（没有可读的助手输出）',
+      '',
+      '需要细节可以用 work_read 查看；需要继续就 work_send。',
+    ].join('\n');
+  }
+
+  function deliver(ownerSessionId, text) {
+    if (work.notifyOwner === false) return false;
+    const registry = agents();
+    const agent = registry && typeof registry.get === 'function' ? registry.get(ownerSessionId) : null;
+    if (!agent || typeof agent.followup !== 'function') return false;
+    try {
+      agent.followup({
+        content: [{ type: 'text', text }],
+        source: { kind: 'onefish-work' },
+      });
+      return true;
+    } catch (error) {
+      logger(`工作会话通知失败 ${ownerSessionId}：${error?.message ?? error}`);
+      return false;
+    }
+  }
+
+  async function finalizeSession(sessionId, event) {
+    const key = `${sessionId}:${event?.data?.turn ?? 'x'}`;
+    if (notifying.has(key)) return;
+    notifying.add(key);
+    try {
+      const turn = Number(event?.data?.turn) || 0;
+      const reason = event?.data?.reason;
+      const kind = typeof reason === 'string' ? reason : String(reason?.kind || '');
+      const status = kind === 'completed' ? 'done' : kind === 'aborted' ? 'stopped' : 'failed';
+      let text = lastTexts.get(sessionId) || '';
+      if (!text) text = await latestAssistant(sessionId);
+      if (!text) text = '（没有可读的助手输出）';
+
+      const updated = await mutate((state) => {
+        const item = state.items.find((row) => row.id === sessionId);
+        if (!item) return null;
+        if (turn && Number(item.lastNotifiedTurn || 0) >= turn) return null;
+        item.status = status;
+        item.updatedAt = now();
+        item.lastTurn = turn || item.lastTurn;
+        item.lastAssistant = clip(text, Number(work.resultMaxChars) || 1200);
+        return { ...item };
+      });
+      if (!updated) return;
+
+      const notice = buildNotice(updated, status, text);
+      const delivered = deliver(updated.ownerSessionId, notice);
+      await mutate((state) => {
+        const item = state.items.find((row) => row.id === sessionId);
+        if (!item) return;
+        item.lastNotifiedTurn = turn || Number(item.lastNotifiedTurn || 0) + 1;
+        item.lastNotifiedAt = now();
+        item.pendingNotice = delivered ? '' : notice;
+      });
+      logger(`工作会话结束：${sessionId}（${status}${delivered ? '，已通知' : '，待读取'}）`);
+    } finally {
+      notifying.delete(key);
+    }
+  }
+
+  function handleEvent(session, event) {
+    const ev = event?.event && typeof event.event === 'object' ? event.event : event;
+    const sessionId = String(session?.id || ev?.sessionId || '').trim();
+    if (!sessionId || !tracked().has(sessionId)) return;
+    const type = String(ev?.type || '');
+    if (type === 'assistant/message') {
+      const text = messageText(ev);
+      if (text) lastTexts.set(sessionId, text);
+      return;
+    }
+    if (type === 'turn/end') {
+      return finalizeSession(sessionId, ev).catch((error) => logger(`工作会话通知失败：${error?.message ?? error}`));
+    }
+  }
+
+  // ── 工具 ──────────────────────────────────────────────────────
+  function textOut(value) {
+    return { content: [{ type: 'text', text: String(value ?? '') }] };
+  }
+
+  function tool(name, description, parameters, required, run) {
+    return {
+      name,
+      description,
+      parameters: { type: 'object', properties: parameters, required: Array.isArray(required) ? required : [], additionalProperties: true },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => textOut(value).content,
+      },
+      async execute(args, exec) {
+        return run(args && typeof args === 'object' ? args : {}, exec || {});
+      },
+    };
+  }
+
+  const definitions = [
+    tool(
+      'session_list',
+      '列出会话。默认只列出你派出的工作会话；scope=all 只读列出全部普通会话（不含 subagent），只返回元数据，不读正文。',
+      {
+        scope: { type: 'string', description: "work（默认）或 all" },
+        limit: { type: 'number', description: '最多返回几条，默认 10，最大 50' },
+      },
+      [],
+      async (args, exec) => {
+        const owner = callerSession(exec);
+        const limit = Math.max(1, Math.min(50, Number(args.limit) || 10));
+        const scope = String(args.scope || 'work');
+        if (scope === 'all') {
+          const sc = controller();
+          if (!sc || typeof sc.list !== 'function') throw new Error('会话列表不可用');
+          const page = await sc.list({}, AbortSignal.timeout(15000));
+          const rows = (Array.isArray(page?.items) ? page.items : [])
+            .filter((row) => row?.origin !== 'subagent')
+            .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+            .slice(0, limit);
+          if (!rows.length) return '（没有会话）';
+          return rows.map((row) => [
+            row.sessionId,
+            row.projections?.values?.title || '(无标题)',
+            row.cwd || '',
+            row.running ? '运行中' : '空闲',
+            row.updatedAt ? new Date(row.updatedAt).toLocaleString() : '',
+          ].filter(Boolean).join(' | ')).join('\n');
+        }
+        const state = readState();
+        const rows = state.items
+          .filter((item) => item.ownerSessionId === owner)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, limit);
+        if (!rows.length) return '（还没有派过工作会话）';
+        return rows.map((item) => `- ${sessionRow(item)}`).join('\n');
+      },
+    ),
+    tool(
+      'work_start',
+      '把任务交给一个新的工作会话执行。工作会话看不到当前对话，task 必须写清工作目录、目标、验收标准。完成后会自动通知你。',
+      {
+        task: { type: 'string', description: '任务说明：目录、要做的事、验收标准（最多 8000 字）' },
+        cwd: { type: 'string', description: '工作目录绝对路径；省略用 config.work.defaultCwd' },
+        title: { type: 'string', description: '会话标题；省略从任务首行提取' },
+      },
+      ['task'],
+      async (args, exec) => {
+        if (!workflowEnabled) throw new Error('工作会话未启用（config.work.enabled=false）');
+        const owner = callerSession(exec);
+        const task = String(args.task || '').trim();
+        if (!task) throw new Error('task 不能为空');
+        if (task.length > MAX_TASK_CHARS) throw new Error(`task 不能超过 ${MAX_TASK_CHARS} 字`);
+        const sc = controller();
+        if (!sc || typeof sc.create !== 'function') throw new Error('DSH 会话控制器不可用');
+
+        const callId = String(exec.callId || '').trim();
+        const existing = callId
+          ? readState().items.find((item) => item.callId === callId && item.ownerSessionId === owner)
+          : null;
+        if (existing) return `工作会话已存在：${existing.id}\n标题：${existing.title}`;
+
+        const cwd = resolveCwd(args.cwd);
+        fs.mkdirSync(cwd, { recursive: true });
+        const title = `Work · ${oneLine(args.title || deriveTitle(task), 40)}`;
+
+        const reservationId = `pending-${randomUUID()}`;
+        await mutate((state) => {
+          if (activeCount(state) >= (Number(work.maxActive) || 2)) {
+            throw new Error(`同时进行的工作会话已达上限（${work.maxActive || 2}），先 work_stop 或等它完成`);
+          }
+          state.items.push({
+            id: reservationId,
+            ownerSessionId: owner,
+            callId,
+            title,
+            cwd,
+            workspaceId: '',
+            preset: String(work.preset || 'onefish-work'),
+            task: task.slice(0, 500),
+            createdAt: now(),
+            updatedAt: now(),
+            status: 'starting',
+            lastTurn: 0,
+            lastNotifiedTurn: 0,
+            lastNotifiedAt: 0,
+            lastAssistant: '',
+            lastError: '',
+            pendingNotice: '',
+            archivedAt: 0,
+          });
+        });
+
+        try {
+          const workspace = await ensureWorkspace(cwd);
+          const workspaceId = String(workspace?.id || workspace?.workspaceId || '');
+          const created = await sc.create({
+            agentPreset: String(work.preset || 'onefish-work'),
+            ...(workspaceId ? { workspaceId } : { cwd }),
+          });
+          const sessionId = String(created?.sessionId || '').trim();
+          if (!sessionId) throw new Error('DSH 建会话没有返回 sessionId');
+
+          if (typeof sc.rename === 'function') {
+            try { await sc.rename({ sessionId, title }); } catch (error) {
+              logger(`工作会话重命名失败 ${sessionId}：${error?.message ?? error}`);
+            }
+          }
+          if (typeof sc.prompt !== 'function') throw new Error('DSH 会话控制器不支持 prompt');
+          await sc.prompt({
+            sessionId,
+            requestId: randomUUID(),
+            mode: 'queue',
+            content: [{ type: 'text', text: task }],
+          }, abortFor(exec.signal, 120_000));
+
+          await mutate((state) => {
+            const item = state.items.find((row) => row.id === reservationId);
+            if (!item) return;
+            item.id = sessionId;
+            item.workspaceId = workspaceId;
+            item.status = 'running';
+            item.updatedAt = now();
+          });
+          logger(`工作会话已创建：${sessionId} @ ${cwd}`);
+          return `已创建工作会话\n会话：${sessionId}\n标题：${title}\n目录：${cwd}\n状态：运行中；完成后会自动通知你`;
+        } catch (error) {
+          await mutate((state) => {
+            const index = state.items.findIndex((row) => row.id === reservationId);
+            if (index >= 0) state.items.splice(index, 1);
+          });
+          throw error;
+        }
+      },
+    ),
+    tool(
+      'work_send',
+      '给自己的一个工作会话追加一条消息（排队投递，不会打断正在跑的 turn）。只能操作自己派出的会话。',
+      {
+        sessionId: { type: 'string', description: '工作会话 id' },
+        message: { type: 'string', description: '追加的要求或补充信息（最多 8000 字）' },
+      },
+      ['sessionId', 'message'],
+      async (args, exec) => {
+        const owner = callerSession(exec);
+        const sessionId = String(args.sessionId || '').trim();
+        const message = String(args.message || '').trim();
+        if (!message) throw new Error('message 不能为空');
+        if (message.length > MAX_MESSAGE_CHARS) throw new Error(`message 不能超过 ${MAX_MESSAGE_CHARS} 字`);
+        const state = readState();
+        ownedItem(state, sessionId, owner);
+        const sc = controller();
+        if (!sc || typeof sc.prompt !== 'function') throw new Error('DSH 会话控制器不可用');
+        await sc.prompt({
+          sessionId,
+          requestId: randomUUID(),
+          mode: 'queue',
+          content: [{ type: 'text', text: message }],
+        }, abortFor(exec.signal, 120_000));
+        await mutate((draft) => {
+          const item = draft.items.find((row) => row.id === sessionId);
+          if (!item) return;
+          item.status = 'running';
+          item.updatedAt = now();
+          item.pendingNotice = '';
+        });
+        return `已投递到 ${sessionId}`;
+      },
+    ),
+    tool(
+      'work_status',
+      '查看工作会话状态；省略 sessionId 时列出自己全部工作会话。waitMs>0 时最多等待这么久（上限见配置）。',
+      {
+        sessionId: { type: 'string', description: '工作会话 id；省略则列出全部' },
+        waitMs: { type: 'number', description: '最多等待毫秒数，默认 0' },
+      },
+      [],
+      async (args, exec) => {
+        const owner = callerSession(exec);
+        const sessionId = String(args.sessionId || '').trim();
+        const state = readState();
+        if (!sessionId) {
+          const rows = state.items.filter((item) => item.ownerSessionId === owner).sort((a, b) => b.updatedAt - a.updatedAt);
+          if (!rows.length) return '（还没有派过工作会话）';
+          return rows.map((item) => `- ${sessionRow(item)}${item.pendingNotice ? ' | 有未读通知' : ''}`).join('\n');
+        }
+        const item = ownedItem(state, sessionId, owner);
+        const sc = controller();
+        let running = ACTIVE_STATUSES.has(item.status);
+        let live = '';
+        try {
+          if (sc && typeof sc.state === 'function') {
+            const current = await sc.state({ sessionId }, AbortSignal.timeout(10000));
+            running = Boolean(current?.running);
+          }
+        } catch (error) {
+          live = String(error?.message ?? error);
+        }
+
+        const waitMs = Math.max(0, Math.min(Number(work.waitMaxMs) || 90000, Number(args.waitMs) || 0));
+        let waitReason = '';
+        let text = item.lastAssistant;
+        if (waitMs > 0 && sc && typeof sc.wait === 'function') {
+          try {
+            const waited = await sc.wait({
+              sessionId,
+              timeoutMs: waitMs,
+              maxMessages: 20,
+            }, abortFor(exec.signal, waitMs + 5000));
+            waitReason = String(waited?.reason || '');
+            const rows = parseMessages(waited?.output?.records).filter((row) => row.role === '助手');
+            if (rows.length) text = rows[rows.length - 1].text;
+            running = Boolean(waited?.state?.running);
+          } catch (error) {
+            waitReason = `wait-failed: ${String(error?.message ?? error)}`;
+          }
+        }
+
+        const notice = item.pendingNotice;
+        if (notice) {
+          await mutate((draft) => {
+            const row = draft.items.find((entry) => entry.id === sessionId);
+            if (row) row.pendingNotice = '';
+          });
+        }
+        return [
+          `会话：${item.id}`,
+          `标题：${item.title}`,
+          `目录：${item.cwd}`,
+          `状态：${running ? '运行中' : statusLabel(item.status)}`,
+          `最近输出：${clip(text || '（还没有输出）', Number(work.resultMaxChars) || 1200)}`,
+          waitReason ? `等待：${waitReason}` : '',
+          live ? `状态读取失败：${live}` : '',
+          notice ? `\n${notice}` : '',
+        ].filter(Boolean).join('\n');
+      },
+    ),
+    tool(
+      'work_read',
+      '读工作会话最近的正文消息（过滤注入内容和工具噪声，有上限）。只能读自己派出的会话。',
+      {
+        sessionId: { type: 'string', description: '工作会话 id' },
+        limit: { type: 'number', description: '最多几条，默认 6，最大 20' },
+        maxChars: { type: 'number', description: '总字数上限，默认 4000，最大 8000' },
+      },
+      ['sessionId'],
+      async (args, exec) => {
+        const owner = callerSession(exec);
+        const sessionId = String(args.sessionId || '').trim();
+        ownedItem(readState(), sessionId, owner);
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
+        const maxChars = Math.max(500, Math.min(8000, Number(args.maxChars) || 4000));
+        const sc = controller();
+        if (!sc || typeof sc.events !== 'function') throw new Error('DSH 会话历史不可用');
+        const page = await sc.events({
+          address: { kind: 'session', sessionId },
+          maxMessages: 120,
+        }, abortFor(exec.signal, 20000));
+        const rows = parseMessages(page?.records).slice(-limit);
+        if (!rows.length) return '（没有可读的正文；可能还在运行）';
+        const lines = rows.map((row) => `[${row.role}] ${clip(row.text, 1200)}`);
+        let out = lines.join('\n\n');
+        if (out.length > maxChars) out = `${out.slice(0, maxChars - 1)}…`;
+        return out;
+      },
+    ),
+    tool(
+      'work_stop',
+      '取消工作会话当前的 turn，可选把它归档隐藏。只能操作自己派出的会话。',
+      {
+        sessionId: { type: 'string', description: '工作会话 id' },
+        archive: { type: 'boolean', description: '是否同时归档隐藏，默认 false' },
+      },
+      ['sessionId'],
+      async (args, exec) => {
+        const owner = callerSession(exec);
+        const sessionId = String(args.sessionId || '').trim();
+        ownedItem(readState(), sessionId, owner);
+        const sc = controller();
+        let cancelError = '';
+        if (sc && typeof sc.cancel === 'function') {
+          try { await sc.cancel({ sessionId }); } catch (error) {
+            cancelError = String(error?.message ?? error);
+          }
+        }
+        let archived = false;
+        if (args.archive === true && workspaceRegistry && typeof workspaceRegistry.archiveSession === 'function') {
+          try {
+            await workspaceRegistry.archiveSession(sessionId, { stopActivity: true });
+            archived = true;
+          } catch (error) {
+            cancelError = cancelError || String(error?.message ?? error);
+          }
+        }
+        await mutate((state) => {
+          const item = state.items.find((row) => row.id === sessionId);
+          if (!item) return;
+          item.status = 'stopped';
+          item.updatedAt = now();
+          if (archived) item.archivedAt = now();
+        });
+        return [`已停止 ${sessionId}${archived ? '，并已归档' : ''}`, cancelError ? `（控制器返回：${cancelError}）` : ''].filter(Boolean).join('\n');
+      },
+    ),
+  ];
+
+  function visibleFor(agent) {
+    if (!workflowEnabled) return false;
+    try {
+      const presets = agentPresets();
+      if (!presets || typeof presets.presetForSession !== 'function') return false;
+      return presets.presetForSession(agent?.session) === 'onefish-core';
+    } catch {
+      return false;
+    }
+  }
+
+  function register() {
+    const tools = ctx?.tools;
+    if (!tools || typeof tools.register !== 'function') {
+      logger('工作会话工具未注册：ctx.tools 不可用');
+      return () => {};
+    }
+    const disposers = definitions.map((definition) => tools.register(definition, {
+      when: ({ agent }) => visibleFor(agent),
+    }));
+    logger(`工作会话工具已注册：${definitions.map((definition) => definition.name).join(', ')}`);
+    return () => {
+      for (const dispose of disposers) {
+        try { dispose?.(); } catch {}
+      }
+    };
+  }
+
+  return {
+    register,
+    handleEvent,
+    definitions,
+    stateFile: file,
+    // 测试入口
+    _internal: { readState, writeState, visibleFor, parseMessages },
+  };
+}
