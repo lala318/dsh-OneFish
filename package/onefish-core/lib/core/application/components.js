@@ -11,7 +11,10 @@ function semverSatisfies(actual, range) {
   if (!r) return true;
   if (r.startsWith('^')) {
     const w = r.slice(1).split('.').map(Number);
-    return a[0] === w[0] && (a[1] > w[1] || (a[1] === w[1] && a[2] >= w[2]));
+    // caret：^1.2.3 → <2.0.0；^0.1.0 → <0.2.0；^0.0.3 → <0.0.4
+    if (w[0] > 0) return a[0] === w[0] && (a[1] > w[1] || (a[1] === w[1] && a[2] >= w[2]));
+    if (w[1] > 0) return a[0] === 0 && a[1] === w[1] && a[2] >= w[2];
+    return a[0] === 0 && a[1] === 0 && a[2] === w[2];
   }
   return r === actual;
 }
