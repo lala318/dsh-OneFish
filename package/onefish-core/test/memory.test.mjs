@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCore } from '../lib/core/index.js';
 import { createMemoryStore } from '../lib/core/adapters/fs/memory-store.js';
+import { createMemorySpace } from '../lib/core/adapters/fs/memory-space.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-memory-test-'));
 try {
@@ -33,8 +34,21 @@ try {
   assert.ok(maintained.indexed.total >= 3);
   const index = path.join(core.memory.resolveDirs().spaceDir, 'vectors', 'index.jsonl');
   assert.ok(fs.existsSync(index));
+  assert.ok(fs.existsSync(path.join(core.memory.resolveDirs().spaceDir, 'audit', '2026-11-15.jsonl')));
   assert.match(core.memory.resolveDirs().spaceDir.replaceAll('\\', '/'), /\/memory$/);
   assert.ok(core.memory.list().every((row) => typeof row.retention === 'number'));
+
+  // P0：day 会进 audit 文件名，非法值必须拒掉，不能把文件写到数据根外。
+  await assert.rejects(() => core.memory.maintain({ day: '../../x' }), /YYYY-MM-DD/);
+  assert.ok(!fs.existsSync(path.join(temp, 'x.jsonl')), '非法 day 不应在数据根外落文件');
+
+  // 兜底：即使调用方绕过校验，audit 也只接受白名单键。
+  {
+    const guarded = createMemorySpace({ memoryDir: path.join(temp, 'audit-guard') });
+    guarded.audit('../../evil', { op: 'test' });
+    assert.ok(fs.existsSync(path.join(guarded.auditDir, 'unknown.jsonl')), '非法审计键应落到 unknown.jsonl');
+    assert.ok(!fs.existsSync(path.join(temp, 'audit-guard', 'evil.jsonl')));
+  }
 
   // P1：模型输出的 ops 经过校验后落库。
   const consolidated = core.memory.applyConsolidation({

@@ -140,8 +140,16 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
     writeJson(stateFile, { ...readState(), ...patch, version: 1 });
   }
 
+  /**
+   * 审计文件名白名单：逻辑日或 `maintenance` 这类标签。
+   * 调用方已经校验过一次；这里再兜一层，任何 `../` 形态都不允许拼进路径。
+   */
+  const AUDIT_KEY_RE = /^(?:\d{4}-\d{2}-\d{2}|[a-z][a-z0-9_-]{0,39})$/;
+
   function audit(day, record) {
-    const file = path.join(auditDir, `${day || 'unknown'}.jsonl`);
+    const raw = String(day ?? '').trim();
+    const key = AUDIT_KEY_RE.test(raw) ? raw : 'unknown';
+    const file = path.join(auditDir, `${key}.jsonl`);
     fs.mkdirSync(auditDir, { recursive: true });
     fs.appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...record })}\n`, 'utf8');
   }
