@@ -140,11 +140,29 @@ function patchProfilePackage(profileDir, linkDir) {
   }
 }
 
+/**
+ * 删掉已下线组件的 MCP 段（例如旧的 web-search），可重复执行。
+ * 只认 setup 脚本自己写的 BEGIN/END 标记，不碰其他配置。
+ */
+function stripLegacyMcpBlock(text, marker) {
+  const begin = `# === ${marker} MCP BEGIN ===`;
+  const end = `# === ${marker} MCP END ===`;
+  const start = text.indexOf(begin);
+  if (start < 0) return text;
+  const stop = text.indexOf(end, start);
+  if (stop < 0) return text;
+  return `${text.slice(0, start)}${text.slice(stop + end.length)}`
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\s+$/g, '');
+}
+
 function patchProfileMcp(profileDir) {
   const file = path.join(profileDir, 'cordis.patch.yml');
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch {}
   if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  // 旧的自定义 web-search MCP 已由 DSH 原生 web 工具取代，顺手清理。
+  text = stripLegacyMcpBlock(text, 'onefish-component-web-search');
 
   const begin = '# === onefish-core MCP BEGIN ===';
   const end = '# === onefish-core MCP END ===';

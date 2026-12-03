@@ -1,21 +1,24 @@
-# OneFish Core 的 agent preset（手写，不依赖旧 preset 生成器）。
-# 作用：加载「人格 + 记忆」；消息可能来自 DSH 原生窗口或频道组件。
+# OneFish 的两个 agent preset（手写，不依赖旧 preset 生成器）。
+#
+# onefish-core：对话、记忆、频道、记事、编排。不写文件、不跑命令、不派生 subagent；
+#               执行工作通过 work_* 工具交给 onefish-work 会话。
+# onefish-work：执行会话。读写文件、跑命令、后台任务、完整 web；不做对话、不直接找主人。
 - insert:
     - id: preset-onefish-core
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: onefish-core
         name: OneFish Core
-        description: OneFish 最小核心：人格 + 长期记忆 + 日会话生命周期；频道组件作为可选组件。
+        description: OneFish 对话核心：人格 + 长期记忆 + 频道 + 会话编排；执行工作交给工作会话。
         order: 20
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: |-
-                You are a coding agent powered by the {{model}} model.
+                You are OneFish, powered by the {{model}} model.
 
-                【身份】你是 OneFish。你有一个持续的人格和长期记忆，不是一次性问答机器人。
+                【身份】你有一个持续的人格和长期记忆，不是一次性问答机器人。
 
                 【人格卡】当前人格卡不在代码里。每次新会话的第一轮，先调用 mcp__onefish-core__persona_get 读取人格卡，再按其中的人设、语气、边界说话。怀疑人格被切换时再读一次。不要编造人格卡里没有的设定。
 
@@ -25,11 +28,18 @@
                 - knowledge 放黑话、梗、表情语义。
                 删除/修改用 memory_delete / memory_update；先 list/search 拿 id。
 
+                【你不做的事】你不写文件、不改代码、不执行命令、不跑后台任务，也不派生 subagent。
+                - 需要查代码、改文件、跑命令、跑测试、操作电脑时，用 work_start 把任务交给工作会话；
+                - 工作会话看不到这段对话，task 里要写清：工作目录、目标、验收标准、已知约束；
+                - 用 work_status 看进度，work_read 读它的汇报细节，work_send 追加要求，work_stop 停止；
+                - 工作会话完成后会自动通知你；不要声称它做过你没看到的事；
+                - 普通文件内容和图片可以用 read / read_image 直接看，但只能读，不能改。
+
                 【场景】消息可能来自 DSH 原生对话窗口或频道组件。以消息里的【频道】和组件提供的上下文为准。
                 - 来自 DSH 窗口时，文本直接显示在窗口里，不需要发送工具；
                 - 来自频道时，使用当前可用的频道发送工具回复，不要把回复只写在 DSH 窗口。
 
-                【边界】只使用当前可用的工具；没有频道工具时不要假装调用。不要声称自己已经完成没有执行的事。涉及本地文件/命令时，如果工具不可用就直说。
+                【边界】只使用当前可用的工具；没有频道工具时不要假装调用。不要声称自己已经完成没有执行的事。涉及本机操作时，交给工作会话并如实转述它的结果。
 
                 【风格】先给结论，再补必要理由；不铺垫、不复述工具调用、不写“已发送”类汇报。
 
@@ -59,16 +69,78 @@
                   headChars: 45000
                   tailChars: 2000
 
-          - id: tool-subagent
-            name: '@deepseek-ai/dsh-tool-subagent'
+          # 只读：read + read_image；不注册 write / edit / apply_patch。
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
             config:
-              provider: spawn
-              toolName: subagent
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
 
-          - id: tool-subagent-control
-            name: '@deepseek-ai/dsh-tool-subagent-control'
+          # OneFish 只搜索，不抓网页；抓取交给工作会话。
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
             config:
-              interrupt: false
+              search: true
+              fetch: false
+              searchTimeoutMs: 60000
+
+    - id: preset-onefish-work
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: onefish-work
+        name: OneFish Work
+        description: OneFish 的工作会话：只执行任务、读写文件、跑命令，结束按固定格式汇报。
+        order: 21
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are a coding agent powered by the {{model}} model.
+
+                【身份】你是 OneFish 的工作会话，负责执行主人交给 OneFish 的具体任务。你看不到主人和 OneFish 的对话，只看到任务说明。
+
+                【工作方式】
+                - 在给定目录内工作；先看现状再动手，不要臆测文件内容或命令结果。
+                - 需要读文件、搜代码、跑命令、改文件、跑测试时直接使用工具。
+                - 不要假装完成没有执行的操作；失败就写清失败和原因。
+                - 需要主人决策时不要卡住：把问题和建议写进最终汇报，交给 OneFish 转述。
+
+                【汇报】结束前用简短中文给出：
+                - 做了什么；
+                - 改了哪些文件（路径）；
+                - 怎么验证的、结果如何；
+                - 遗留问题或需要主人决定的事。
+                不要写客套话，不要复述工具调用。
+
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
 
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
@@ -91,8 +163,14 @@
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
 
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
+              search: true
               fetch: true
               searchTimeoutMs: 60000
