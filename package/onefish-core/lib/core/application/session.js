@@ -714,7 +714,8 @@ export function createSessionService({
     const id = String(sessionId || '').trim();
     if (!id) throw new Error('sessionId is required');
     if (!adapter) throw new Error('DSH session adapter is not available');
-    const before = index.findBySession(id) || index.find(currentDay());
+    // 只整理这个会话真正对应的那一天；找不到索引就不要拿“今天”去顶。
+    const before = index.findBySession(id);
     const day = before?.day || '';
     await adapter.archive(id, { stopActivity: true });
     const state = index.read();
