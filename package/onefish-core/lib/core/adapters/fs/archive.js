@@ -152,9 +152,31 @@ export function createArchiveService({ paths, logger = () => {} }) {
     return { status: 'none' };
   }
 
+  /** 同一天可能有 base + 多个 revision；取最近写入的一份。 */
+  function latestDayFile(day) {
+    const base = dayFile(day);
+    let best = { file: base, mtime: 0 };
+    try {
+      const stat = fs.statSync(base);
+      if (stat.isFile()) best = { file: base, mtime: stat.mtimeMs };
+    } catch {}
+    let names = [];
+    try { names = fs.readdirSync(paths.archiveDaysDir); } catch { return best.file; }
+    const prefix = `${day}-`;
+    for (const name of names) {
+      if (!name.startsWith(prefix) || !name.endsWith('.jsonl')) continue;
+      const file = path.join(paths.archiveDaysDir, name);
+      try {
+        const stat = fs.statSync(file);
+        if (stat.isFile() && stat.mtimeMs >= best.mtime) best = { file, mtime: stat.mtimeMs };
+      } catch {}
+    }
+    return best.file;
+  }
+
   /** 读取某天已归档的原始记录；供模型夜间整理使用。 */
   function readDay(day) {
-    return readText(dayFile(day)).split(/\r?\n/).filter(Boolean).flatMap((line) => {
+    return readText(latestDayFile(day)).split(/\r?\n/).filter(Boolean).flatMap((line) => {
       try { return [JSON.parse(line)]; } catch { return []; }
     });
   }

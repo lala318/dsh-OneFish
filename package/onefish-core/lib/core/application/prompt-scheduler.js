@@ -55,7 +55,8 @@ export function createPromptScheduler({
     try {
       const at = now();
       const pending = reminders.pendingDue({ at });
-      if (pending.count > 0) {
+      // 有到期事项、但都在退避/租约里时不抢：让空闲钟照常判断。
+      if (pending.count > 0 && Number(pending.claimable ?? pending.count) > 0) {
         const current = session.current ? session.current() : null;
         if (!current?.sessionId) return { fired: false, reason: 'no-active-session', dueCount: pending.count };
         const lastActivityAt = Number(current.lastActivityAt) || 0;
@@ -115,7 +116,13 @@ export function createPromptScheduler({
         };
       }
 
-      if (!allowIdle || !idle.check) return { fired: false, reason: 'no-due-reminders' };
+      if (!allowIdle || !idle.check) {
+        return {
+          fired: false,
+          reason: pending.count > 0 ? 'reminders-backoff' : 'no-due-reminders',
+          dueCount: pending.count,
+        };
+      }
       return await idle.check({ manual: manualIdle });
     } finally {
       busy = false;

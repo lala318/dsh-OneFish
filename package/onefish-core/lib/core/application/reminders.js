@@ -7,6 +7,7 @@ import {
 
 const OWNER_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const MAX_BATCH_SIZE = 20;
+const MAX_FINISHED_ITEMS = 500;
 const DEFAULT_RETRY_MS = 30_000;
 const DEFAULT_LEASE_MS = 2 * 60_000;
 
@@ -18,6 +19,19 @@ function ownerIdOf(value) {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+/** 已送达/已取消的记事只留最近 N 条，避免状态文件无限增长。 */
+function pruneFinished(state) {
+  const finished = state.items.filter((item) => item.status === 'delivered' || item.status === 'cancelled');
+  if (finished.length <= MAX_FINISHED_ITEMS) return;
+  const keep = new Set(finished
+    .sort((a, b) => (b.deliveredAt || b.cancelledAt || 0) - (a.deliveredAt || a.cancelledAt || 0))
+    .slice(0, MAX_FINISHED_ITEMS)
+    .map((item) => item.id));
+  state.items = state.items.filter((item) => item.status === 'scheduled'
+    || item.status === 'dispatching'
+    || keep.has(item.id));
 }
 
 export function createReminderService({ store, now = () => Date.now(), logger = () => {} } = {}) {
@@ -44,6 +58,7 @@ export function createReminderService({ store, now = () => Date.now(), logger = 
         lastError: '',
       };
       state.items.push(item);
+      pruneFinished(state);
       return clone(item);
     });
   }
@@ -89,9 +104,22 @@ export function createReminderService({ store, now = () => Date.now(), logger = 
     };
   }
 
+  /**
+   * due 的记事分两种：已经到期但还在退避/租约里的，和现在就能领的。
+   * `count` 用于展示（到期未送达），`claimable` 用于调度决策——
+   * 只有 claimable>0 才值得去领取，否则会把空闲钟永远挡在门外。
+   */
   function pendingDue({ at = now() } = {}) {
-    const items = store.read().items.filter((item) => ['scheduled', 'dispatching'].includes(item.status) && item.dueAt <= at);
-    return { count: items.length, items: items.sort(compareReminders).map(clone) };
+    const due = store.read().items.filter((item) => ['scheduled', 'dispatching'].includes(item.status)
+      && item.dueAt <= at);
+    const claimable = due.filter((item) => (item.status === 'scheduled'
+      ? Number(item.retryAt || 0) <= at
+      : Number(item.leaseUntil || 0) <= at));
+    return {
+      count: due.length,
+      claimable: claimable.length,
+      items: due.sort(compareReminders).map(clone),
+    };
   }
 
   async function claimDue({ at = now(), leaseMs = DEFAULT_LEASE_MS, limit = MAX_BATCH_SIZE } = {}) {
@@ -153,6 +181,7 @@ export function createReminderService({ store, now = () => Date.now(), logger = 
         item.lastError = '';
         count += 1;
       }
+      pruneFinished(state);
       return { batchId: key, count };
     });
   }

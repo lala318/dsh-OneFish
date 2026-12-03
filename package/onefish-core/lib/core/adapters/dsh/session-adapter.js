@@ -17,6 +17,19 @@ export function createDshSessionAdapter({
 
   let workspaceCache = null;
   let workspaceEntity = null;
+  // 分页参数可在线调整：改配置后不用重启，下一次 history() 就生效。
+  let pageMessages = Math.max(1, Math.min(1000, Number(historyPageMessages) || 200));
+  let pageLimit = Math.max(1, Math.min(200, Number(historyMaxPages) || 50));
+
+  function configure({ historyPageMessages: nextPageMessages, historyMaxPages: nextMaxPages } = {}) {
+    if (nextPageMessages !== undefined) {
+      pageMessages = Math.max(1, Math.min(1000, Number(nextPageMessages) || 200));
+    }
+    if (nextMaxPages !== undefined) {
+      pageLimit = Math.max(1, Math.min(200, Number(nextMaxPages) || 50));
+    }
+    return { historyPageMessages: pageMessages, historyMaxPages: pageLimit };
+  }
 
   async function ensureWorkspace({ path, title } = {}) {
     if (!path || !workspaceRegistry) return null;
@@ -124,10 +137,10 @@ export function createDshSessionAdapter({
     const signal = AbortSignal.timeout(60_000);
     const all = [];
     let beforeSeq;
-    for (let pageNo = 0; pageNo < historyMaxPages; pageNo += 1) {
+    for (let pageNo = 0; pageNo < pageLimit; pageNo += 1) {
       const page = await sessionController.events({
         address: { kind: 'session', sessionId },
-        maxMessages: historyPageMessages,
+        maxMessages: pageMessages,
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
       }, signal);
       const records = Array.isArray(page?.records) ? page.records : [];
@@ -182,5 +195,5 @@ export function createDshSessionAdapter({
     return { seq: event?.seq ?? null };
   }
 
-  return { ensureWorkspace, attachWorkspace, createDaily, history, archive, injectContext };
+  return { ensureWorkspace, attachWorkspace, createDaily, history, archive, injectContext, configure };
 }
