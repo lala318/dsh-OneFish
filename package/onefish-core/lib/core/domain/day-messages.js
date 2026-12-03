@@ -3,7 +3,7 @@
  * 系统注入的提示（空闲钟、开机包、记忆召回、DSH 的 system-reminder）不算，
  * 提炼摘要和挑重点都以这里为准。
  */
-export const INJECTED_PREFIXES = ['【空闲】', '【开机包】', '【记忆召回】', '【定时记事】', '【工作会话完成】', '【OneFish 开机包】', '<system-reminder>'];
+export const INJECTED_PREFIXES = ['【空闲】', '【开机包】', '【记忆召回】', '【定时记事】', '【工作会话完成】', '【当前时间】', '【OneFish 开机包】', '<system-reminder>'];
 
 export function usableMessages(messages = [], { skipPrefixes = [] } = {}) {
   const prefixes = [...INJECTED_PREFIXES, ...(Array.isArray(skipPrefixes) ? skipPrefixes : [])].filter(Boolean);
