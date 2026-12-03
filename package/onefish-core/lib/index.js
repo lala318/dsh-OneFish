@@ -19,6 +19,7 @@ import { createDshCompletion } from './core/adapters/dsh/completion.js';
 import { createDshComponentBroker } from './core/adapters/dsh/component-broker.js';
 import { registerChildComponents } from './core/adapters/dsh/component-host.js';
 import { createWorkSessionTools } from './work-sessions.js';
+import { createContextInjector } from './context-injector.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -147,6 +148,15 @@ export async function apply(ctx) {
     logger: (...args) => core.log(...args),
   });
   const disposeWorkTools = workTools.register();
+
+  // 开机包 / 时间戳 / 记忆召回在 agent/pre-step 里作为 user 消息注入：
+  // developer/message 会被 DSH 的 projectToolUpdates 丢弃，模型看不到。
+  const contextInjector = createContextInjector({
+    core,
+    ctx,
+    logger: (...args) => core.log(...args),
+  });
+  const disposeContextInjector = contextInjector.register();
 
   function json(res, code, value) {
     try {
@@ -737,17 +747,9 @@ export async function apply(ctx) {
         try {
           const sessionId = session?.id || event?.sessionId || event?.session_id || '';
           if (sessionId) core.session.noteActivity(sessionId, event || {});
-          if (sessionId) {
-            // DSH 当前正在 publish 这条事件；直接 append 会触发
-            // "session append cannot reenter while another append is being published"。
-            // 先让当前 publish 完成，再在微任务里注入开机包。
-            queueMicrotask(() => {
-              Promise.resolve(core.session.handleEvent(sessionId, event || {}))
-                .catch((error) => core.log(`开机包事件处理失败：${error?.message ?? error}`));
-            });
-          }
           componentBroker?.handleEvent(session, event || {});
           workTools.handleEvent(session, event || {});
+          contextInjector.handleEvent(session, event || {});
         } catch (error) {
           core.log(`会话事件处理失败：${error?.message ?? error}`);
         }
@@ -807,6 +809,7 @@ export async function apply(ctx) {
         try { Promise.resolve(handle?.stop?.()).catch((error) => core.log(`子组件停止失败：${error?.message ?? error}`)); } catch {}
       }
       try { disposeWorkTools?.(); } catch {}
+      try { disposeContextInjector?.(); } catch {}
       for (const dispose of disposers.splice(0)) { try { dispose?.(); } catch {} }
     });
   }
