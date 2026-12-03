@@ -121,14 +121,17 @@ export function createOutbound(input = {}) {
   });
 }
 
-/** 简单的 semver 前缀检查；core 侧还会做完整校验。 */
+/** 简单的 semver 前缀检查；和 core 侧规则保持一致。 */
 export function coreVersionSatisfies(actual, range) {
   const a = String(actual || '').split('.').map(Number);
   const r = String(range || '').trim();
   if (!r) return true;
   if (r.startsWith('^')) {
     const want = r.slice(1).split('.').map(Number);
-    return a[0] === want[0] && (a[1] > want[1] || (a[1] === want[1] && a[2] >= want[2]));
+    // caret：^1.2.3 → <2.0.0；^0.1.0 → <0.2.0；^0.0.3 → <0.0.4
+    if (want[0] > 0) return a[0] === want[0] && (a[1] > want[1] || (a[1] === want[1] && a[2] >= want[2]));
+    if (want[1] > 0) return a[0] === 0 && a[1] === want[1] && a[2] >= want[2];
+    return a[0] === 0 && a[1] === 0 && a[2] === want[2];
   }
   return r === actual;
 }
