@@ -37,6 +37,7 @@ OneFish/
 - [ADR-0005：Component Contract v1](docs/adr/0005-component-contract.md)
 - [ADR-0006：对话节奏、空闲钟与记忆维护](docs/adr/0006-rhythm-and-memory.md)
 - [ADR-0007：每轮记忆召回](docs/adr/0007-memory-recall.md)
+- [ADR-0008：OneFish 只对话，执行交给工作会话](docs/adr/0008-work-sessions.md)
 - [组件接入规范](docs/guides/COMPONENT-INTEGRATION.md)
 
 ## 安装 / 注册
