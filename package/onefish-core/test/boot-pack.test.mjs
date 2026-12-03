@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCore } from '../lib/core/index.js';
 import { distillDay } from '../lib/core/application/boot-pack.js';
+import { usableMessages } from '../lib/core/domain/day-messages.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-boot-pack-test-'));
 try {
@@ -59,6 +60,15 @@ try {
   assert.match(busyText, /共 62 条消息/);
   assert.doesNotMatch(busyText, /哈哈哈哈哈哈哈/, '寒暄不该占开机包');
   assert.equal(distillDay([{ role: 'user', text: '嗯' }, { role: 'user', text: '好的' }]), '');
+  assert.deepEqual(
+    usableMessages([
+      { role: 'user', text: '【当前时间】2026-12-03 12:00:00 周四' },
+      { role: 'user', text: '【记忆召回】可能相关的旧记忆' },
+      { role: 'user', text: '真正的话' },
+    ]).map((message) => message.text),
+    ['真正的话'],
+    '时间戳/召回这类注入消息不能被当成用户原话',
+  );
 
   // 有压缩稿时，开机包用压缩稿，不再挑原文。
   core.archive.writeSummary('2026-11-14', { text: '- 主人决定周五前修完召回门槛\n- 助手答应周五前提醒进度', sourceHash: 'abc' });
