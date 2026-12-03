@@ -16,7 +16,16 @@ const controller = {
       records: [{
         event: {
           type: 'assistant/message',
-          data: { message: { role: 'assistant', content: [{ type: 'text', text: '{"ops":[]}' }] } },
+          data: {
+            message: {
+              role: 'assistant',
+              content: [
+                // reasoning 不能被当成结果
+                { type: 'reasoning', text: '我应该先调用 persona_get，然后再输出。' },
+                { type: 'text', text: '{"ops":[]}' },
+              ],
+            },
+          },
         },
       }],
     };
@@ -30,12 +39,14 @@ const completion = createDshCompletion({ sessionController: controller, workspac
 
 // 对象形式（记忆提炼）
 const text = await completion.complete({ system: '你是记忆整理器', user: '整理今天' });
-assert.equal(text, '{"ops":[]}');
+assert.equal(text, '{"ops":[]}', 'reasoning 不能混进结果');
+assert.doesNotMatch(text, /persona_get/);
 assert.equal(prompts[0], '你是记忆整理器\n\n整理今天');
 
 // 字符串形式（日摘要）：必须被当成 user，而不是解构成两个空字段
 const stringText = await completion.complete('把下面这段压成要点\n\n--- 原文开始 ---\n主人：今天聊了召回\n--- 原文结束 ---');
 assert.equal(stringText, '{"ops":[]}');
+assert.doesNotMatch(stringText, /persona_get/);
 assert.match(prompts[1], /^把下面这段压成要点\n\n--- 原文开始 ---/);
 
 // 空白 prompt 直接拒绝，不去建会话

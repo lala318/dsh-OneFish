@@ -13,12 +13,18 @@ function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// DSH 的 assistant/message 里既有正文，也有 reasoning；只取正文，别把思考过程
+// 当成结果。没有 type 的旧格式按正文处理。
+const TEXT_PART_TYPES = new Set(['text', 'input_text', 'output_text']);
+
 function contentText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.map((part) => {
     if (typeof part === 'string') return part;
     if (!isObject(part)) return '';
+    const type = String(part.type || '').trim();
+    if (type && !TEXT_PART_TYPES.has(type)) return '';
     return String(part.text ?? part.content ?? '');
   }).filter(Boolean).join('\n');
 }
