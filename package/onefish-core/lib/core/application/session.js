@@ -8,7 +8,7 @@
  *
  * 不保存消息正文，不组装上下文。
  */
-import { dayKeyOf, normalizeDayKey } from '../domain/day.js';
+import { dayKeyOf, normalizeDayKey, shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { timestampText } from '../domain/timestamp.js';
 import { userMessageText } from './recall.js';
@@ -610,6 +610,10 @@ export function createSessionService({
           failures.push(`记忆提炼：${String(error?.message ?? error)}`);
         }
       }
+      if (daySummarizer && archive && result.count === 0 && !updated.summaryAt) {
+        // 空白天不需要摘要，记一笔避免每次启动都重新判定。
+        updated = patch({ summaryAt: now() }) || updated;
+      }
       if (daySummarizer && archive && result.count > 0 && (force || !updated.summaryAt)) {
         try {
           const existing = typeof archive.readSummary === 'function' ? archive.readSummary(day) : null;
@@ -668,17 +672,20 @@ export function createSessionService({
   async function runPending({ limit = 10 } = {}) {
     const state = index.read();
     const activeSessionId = state.active?.sessionId || '';
+    // 自动补摘要只回看最近三天：再往前的天用规则提炼兜底就够了，避免每次启动
+    // 都去重跑一堆历史模型调用。
+    const summaryCutoff = shiftDay(currentDay(), -3);
     const rows = state.recent
       .filter((item) => item.sessionId !== activeSessionId)
       .filter((item) => {
         if (item.status === 'pending' || item.status === 'failed') return true;
         // 回收过的会话也要补整理，否则那天没有档案、也没有记忆。
         if (item.status === 'retired' && !item.consolidatedAt) return true;
-        // 旧版本把摘要失败当成已完成：只补摘要，consolidateDay 内部不会重跑模型。
-        // 补三次还不行就停手，避免每次启动都去撞同一天。
+        // 旧版本把摘要失败当成已完成：最近几天补摘要，consolidateDay 内部不会重跑模型。
         if (item.status === 'consolidated' && Number(item.attempts || 0) < 3
+          && item.day >= summaryCutoff
           && daySummarizer && typeof archive?.summaryStatus === 'function'
-          && archive.summaryStatus(item.day).status === 'failed') return true;
+          && archive.summaryStatus(item.day).status !== 'done') return true;
         return false;
       })
       .slice(0, safeLimit(limit, 10, 100));
