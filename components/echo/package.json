@@ -7,7 +7,6 @@
   "main": "./lib/index.js",
   "files": [
     "lib",
-    "cordis.patch.yml",
     "README.md"
   ],
   "scripts": {
@@ -15,13 +14,6 @@
   },
   "dependencies": {
     "@onefish/component-sdk": "file:../../packages/component-sdk"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": [
-        "./cordis.patch.yml"
-      ]
-    }
   },
   "license": "MIT"
 }

@@ -1,3 +1,2 @@
-- insert:
-    - id: onefish-component-echo
-      name: onefish-component-echo
+# This component is not a standalone DSH bundle.
+# OneFish Core loads components/echo/lib/index.js and registers createEchoComponent().

@@ -303,7 +303,7 @@ MVP 在 `turn/end` 批量发出，不做逐 token 流式。
 ### 状态
 
 ```text
-~/.dsh/onefish-core/components/<id>/
+~/.dsh/onefish-data/components/<id>/
 ```
 
 组件只能写 `scope.stateDir`，建议：
@@ -318,7 +318,7 @@ MVP 在 `turn/end` 批量发出，不做逐 token 流式。
 v1 的 `scope.config` 是只读快照，来自：
 
 ```text
-~/.dsh/onefish-core/core/config.json
+~/.dsh/onefish-data/config.json
   components.<id>
 ```
 
