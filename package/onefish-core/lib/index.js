@@ -120,17 +120,8 @@ export async function apply(ctx) {
     core.log('组件 broker 已启用（DSH prompt AbortSignal 适配）');
   }
 
-  try {
-    if (typeof ctx.provide === 'function') {
-      const dispose = ctx.provide('onefishCore', core.componentApi);
-      if (typeof dispose === 'function') disposers.push(dispose);
-      core.log('onefishCore service 已注册');
-    } else {
-      core.log('onefishCore service 未注册：ctx.provide 不可用');
-    }
-  } catch (error) {
-    core.log(`onefishCore service 注册失败：${error?.message ?? error}`);
-  }
+  // 组件不再作为 Cordis 插件注册，也不需要对外暴露 onefishCore 服务；
+  // 装载由下面的内部组件清单完成。
 
   if (sessionAdapter) {
     const childComponents = [

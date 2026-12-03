@@ -404,8 +404,8 @@ ONEFISH_COMPONENT_CONFIG_FILE
 ## 17. 接入验收清单
 
 - [ ] manifest 通过 SDK 校验
-- [ ] `inject: ['onefishCore']`
-- [ ] `register` 成功，health 可查
+- [ ] 不需要 `apply` / `inject`：工厂已登记到 Core 的内部组件清单
+- [ ] 由 Core 装载成功，health 可查
 - [ ] `start / stop` 幂等
 - [ ] 入站 `requestId` 唯一
 - [ ] auto 模式收到 outbound

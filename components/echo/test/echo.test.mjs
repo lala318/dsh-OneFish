@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { apply, createEchoComponent, MANIFEST } from '../lib/index.js';
+import { createEchoComponent, MANIFEST } from '../lib/index.js';
 
 const submitted = [];
 const listeners = new Set();
@@ -41,16 +41,9 @@ assert.equal(component.received[0].text, 'ok');
 await component.stop();
 assert.equal((await component.health()).status, 'stopped');
 
-let registered = null;
-const fakeCtx = {
-  onefishCore: {
-    components: {
-      async register(componentToRegister) { registered = componentToRegister; return { id: 'echo' }; },
-    },
-  },
-};
-const handle = await apply(fakeCtx);
-assert.deepEqual(handle, { id: 'echo' });
-assert.equal(registered.manifest.id, 'echo');
+// 组件不再导出 Cordis apply / inject：注册只由 OneFish Core 的内部组件宿主完成。
+const module = await import('../lib/index.js');
+assert.equal(module.apply, undefined, '子组件不能自己注册为 DSH 插件');
+assert.equal(module.inject, undefined);
 
 console.log('✅ Echo 组件契约测试通过');

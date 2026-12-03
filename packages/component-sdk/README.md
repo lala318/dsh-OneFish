@@ -32,4 +32,4 @@ const manifest = validateManifest({
 });
 ```
 
-组件实际运行由 `ctx.onefishCore` 提供 scoped handle，不要 import `onefish-core` 内部文件。
+组件由 OneFish Core 的内部组件宿主装载，运行期通过 scoped handle 使用 Core，不要 import `onefish-core` 内部文件。

@@ -5,7 +5,7 @@ Component Contract v1 的假组件。
 它只验证：
 
 - manifest 校验；
-- `onefishCore.components.register`；
+- 由 Core 内部组件宿主装载（导出 `MANIFEST` + 工厂，不导出 `apply` / `inject`）；
 - `start / stop / health`；
 - inbound submit；
 - outbound auto 订阅。
