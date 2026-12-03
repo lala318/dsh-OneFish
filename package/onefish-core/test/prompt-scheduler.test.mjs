@@ -79,6 +79,28 @@ try {
   assert.equal(failed.reason, 'prompt-failed');
   assert.equal(own.list().some((item) => item.id === noPromptReminder.id), true, '失败后记事仍可重试');
 
+  // 投递成功、记账失败：不能把已经发出去的记事退回重发
+  const flakyStore = createReminderStore({ paths: { reminderFile: path.join(temp, 'state', 'flaky.json') } });
+  const flaky = createReminderService({ store: flakyStore, now: () => now });
+  await flaky.forComponent('self-reminder').add({ dueAt: now, text: '记账会失败' });
+  const flakyDelivered = [];
+  const flakyScheduler = createPromptScheduler({
+    reminders: { ...flaky, markDelivered: async () => { throw new Error('lock timeout'); } },
+    idle: { async check() { throw new Error('不应先触发空闲'); } },
+    session: { current: () => ({ sessionId: 's1', lastActivityAt: 0 }) },
+    now: () => now,
+    prompt: async (request) => { flakyDelivered.push(request); return { accepted: true }; },
+  });
+  const bookkeepingFailed = await flakyScheduler.check({ allowIdle: false });
+  assert.equal(bookkeepingFailed.fired, true, '投递本身成功');
+  assert.equal(bookkeepingFailed.bookkeepingError, 'lock timeout');
+  assert.equal(flakyDelivered.length, 1);
+
+  const secondTry = await flakyScheduler.check({ allowIdle: false });
+  assert.equal(secondTry.fired, false);
+  assert.equal(secondTry.reason, 'already-claimed');
+  assert.equal(flakyDelivered.length, 1, '记账失败不能让同一条再发一次');
+
   console.log('✅ 共享提示调度测试通过');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

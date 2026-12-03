@@ -45,6 +45,8 @@ export function createSessionService({
   const openStep = new Map();
   // 每轮最多注入一次召回；同一 turn 里后续 step 不再插。
   const recallTurn = new Map();
+  // 本进程里正在注入开机包的会话；用来区分「真的在写」和「上次死在 injecting」。
+  const bootPackBusy = new Set();
 
   function currentDay() {
     return dayKeyOf(now(), { rolloverHour: options.rolloverHour });
@@ -323,10 +325,15 @@ export function createSessionService({
     if (bootPending) {
       patch.bootPackStatus = 'injecting';
       patch.bootPackError = '';
+      patch.bootPackInjectingAt = now();
+      bootPackBusy.add(id);
     }
     if (timestampDue) patch.timestampInjectingTurn = turn;
     const injecting = index.updateActive(patch);
-    if (!injecting) return null;
+    if (!injecting) {
+      bootPackBusy.delete(id);
+      return null;
+    }
 
     try {
       const updated = await applyTurnContext(injecting, { turn, step });
@@ -336,6 +343,7 @@ export function createSessionService({
         next.bootPackAt = updated.bootPackAt;
         next.bootPackChars = updated.bootPackChars;
         next.bootPackError = updated.bootPackError || '';
+        next.bootPackInjectingAt = 0;
         if (updated.lastError) next.lastError = updated.lastError;
       }
       if (timestampDue) {
@@ -357,9 +365,12 @@ export function createSessionService({
         next.bootPackAt = 0;
         next.bootPackChars = 0;
         next.bootPackError = message;
+        next.bootPackInjectingAt = 0;
         if (!retryable) next.lastError = message;
       }
       return index.updateActive(next);
+    } finally {
+      bootPackBusy.delete(id);
     }
   }
 
@@ -412,14 +423,15 @@ export function createSessionService({
   }
 
   /** 归档某天（DSH archive，不删除历史）；归档失败不阻塞整理。 */
-  async function archiveDay(dayInput) {
+  async function archiveDay(dayInput, { sessionId = '' } = {}) {
     const day = normalizeDayKey(dayInput);
-    const entry = index.find(day);
+    const wanted = String(sessionId || '').trim();
+    const entry = (wanted ? index.findBySession(wanted) : null) || index.find(day);
     if (!entry) throw new Error(`no session index for ${day}`);
     if (entry.archivedAt) return { ...entry, skipped: true };
     if (!adapter || typeof adapter.archive !== 'function') throw new Error('DSH session adapter archive is not available');
     await adapter.archive(entry.sessionId, { stopActivity: true });
-    const updated = index.updateRecent(day, { archivedAt: now() });
+    const updated = index.updateRecent(day, { archivedAt: now() }, { sessionId: entry.sessionId });
     return updated || { ...entry, archivedAt: now() };
   }
 
@@ -448,10 +460,18 @@ export function createSessionService({
             active = index.updateActive({ workspaceAttached: false, lastError: message }) || active;
           }
         }
-        if (active.bootPackStatus === 'failed' && !active.bootPackAt) {
+        // 上次进程死在注入中间：状态停在 injecting，永久卡住。超过一分钟且本进程
+        // 没有在写，就当失败重来。
+        const injectingAt = Number(active.bootPackInjectingAt || 0);
+        const staleInjecting = active.bootPackStatus === 'injecting'
+          && !active.bootPackAt
+          && !bootPackBusy.has(active.sessionId)
+          && (!injectingAt || now() - injectingAt > 60_000);
+        if ((active.bootPackStatus === 'failed' && !active.bootPackAt) || staleInjecting) {
           active = index.updateActive({
             bootPackStatus: 'pending',
             bootPackError: '',
+            bootPackInjectingAt: 0,
             lastError: '',
           }) || active;
         }
@@ -483,7 +503,7 @@ export function createSessionService({
         index.sealActive({ status: 'retired', sealedAt: now() });
         try {
           await adapter.archive(previous.sessionId, { stopActivity: true });
-          index.updateRecent(previous.day, { archivedAt: now() });
+          index.updateRecent(previous.day, { archivedAt: now() }, { sessionId: previous.sessionId });
         } catch (error) {
           logger(`旧 workspace 会话归档失败 ${previous.sessionId}：${error?.message ?? error}`);
         }
@@ -526,51 +546,75 @@ export function createSessionService({
     return state.recent.find((item) => item.day === day) || null;
   }
 
-  async function consolidateDay(dayInput, { force = false } = {}) {
+  /**
+   * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要。
+   *
+   * 关键约束：`consolidated` 只能最后写。派生步骤各自用时间戳记账，失败就把整天
+   * 退回 pending，交给 runPending 重试；已经在旧版本里被标成 consolidated 的天，
+   * 只补摘要，不重跑模型提炼。
+   */
+  async function consolidateDay(dayInput, { force = false, sessionId = '' } = {}) {
     const day = normalizeDayKey(dayInput);
-    const entry = index.find(day);
+    const wanted = String(sessionId || '').trim();
+    const entry = (wanted ? index.findBySession(wanted) : null) || index.find(day);
     if (!entry) throw new Error(`no session index for ${day}`);
-    if (entry.state === 'active' || entry.day === index.read().active?.day) {
+    if (entry.day !== day) throw new Error(`session ${entry.sessionId} is not day ${day}`);
+    const activeSessionId = index.read().active?.sessionId || '';
+    // 只拒绝「这个会话还在当值」；同一天被回收的旧会话仍然可以整理。
+    if (activeSessionId && activeSessionId === entry.sessionId) {
       throw new Error(`cannot consolidate active day ${day}; seal it first`);
     }
-    if (!force && entry.status === 'consolidated' && entry.archivePath) {
+    const summaryBroken = Boolean(daySummarizer && archive && typeof archive.summaryStatus === 'function'
+      && archive.summaryStatus(day).status === 'failed');
+    if (!force && !summaryBroken && entry.status === 'consolidated' && entry.archivePath && entry.consolidatedAt) {
       return { ...entry, skipped: true };
     }
-    if (consolidateInflight.has(day)) return consolidateInflight.get(day);
+    const inflightKey = `${day}|${entry.sessionId}`;
+    if (consolidateInflight.has(inflightKey)) return consolidateInflight.get(inflightKey);
     const task = (async () => {
       if (!adapter) throw new Error('DSH session adapter is not available');
       if (!archive) throw new Error('archive service is not available');
+      const patch = (value) => index.updateRecent(day, value, { sessionId: entry.sessionId });
+
       const records = await adapter.history(entry.sessionId);
       const result = archive.consolidateDay({ day, sessionId: entry.sessionId, records });
-      const updated = index.updateRecent(day, {
-        status: 'consolidated',
+      let updated = patch({
         archivePath: result.archivePath,
         digestPath: result.digestPath,
         sourceHash: result.sourceHash,
-        consolidatedAt: now(),
-        attempts: Number(entry.attempts || 0) + 1,
+        archivedAt: entry.archivedAt || now(),
         lastError: '',
-      });
-      if (memoryMaintenance) {
+      }) || entry;
+
+      // 旧版本把 consolidated 写得比派生步骤早；这类天只补缺的摘要，不重跑模型。
+      const legacyDone = entry.status === 'consolidated';
+      const memoryDone = Boolean(updated.memoryMaintainedAt) || (legacyDone && !force);
+      const consolidateDone = Boolean(updated.memoryConsolidatedAt) || (legacyDone && !force);
+      const failures = [];
+
+      if (memoryMaintenance && !memoryDone) {
         try {
           await memoryMaintenance({ day, digestPath: result.digestPath, sessionId: entry.sessionId });
+          updated = patch({ memoryMaintainedAt: now() }) || updated;
         } catch (error) {
-          logger(`夜间记忆整理失败 ${day}：${error?.message ?? error}`);
+          failures.push(`记忆维护：${String(error?.message ?? error)}`);
         }
       }
-      if (memoryConsolidator) {
+      if (memoryConsolidator && !consolidateDone) {
         try {
           const digest = archive?.readDigest ? archive.readDigest(day) : '';
           const events = archive?.readDay ? archive.readDay(day) : [];
           await memoryConsolidator({ day, digest, events, sessionId: entry.sessionId });
+          updated = patch({ memoryConsolidatedAt: now() }) || updated;
         } catch (error) {
-          logger(`模型记忆提炼失败 ${day}：${error?.message ?? error}`);
+          failures.push(`记忆提炼：${String(error?.message ?? error)}`);
         }
       }
-      if (daySummarizer && archive && result.count > 0) {
+      if (daySummarizer && archive && result.count > 0 && (force || !updated.summaryAt)) {
         try {
-          const existing = archive.readSummary?.(day);
-          if (force || !existing || existing.sourceHash !== result.sourceHash) {
+          const existing = typeof archive.readSummary === 'function' ? archive.readSummary(day) : null;
+          const needSummary = force || summaryBroken || !existing || existing.sourceHash !== result.sourceHash;
+          if (needSummary) {
             const messages = normalizeRecords(records);
             const text = await daySummarizer.summarize({
               day,
@@ -579,43 +623,75 @@ export function createSessionService({
             });
             if (text) archive.writeSummary(day, { text, sourceHash: result.sourceHash });
           }
+          updated = patch({ summaryAt: now() }) || updated;
         } catch (error) {
           const message = String(error?.message ?? error);
           logger(`日摘要压缩失败 ${day}：${message}`);
           archive.writeSummaryError?.(day, message);
+          failures.push(`日摘要：${message}`);
         }
       }
+
+      const attempts = Number(updated.attempts || 0) + 1;
+      if (failures.length) {
+        updated = patch({
+          status: 'pending',
+          attempts,
+          consolidatedAt: 0,
+          lastError: failures.join('; '),
+        }) || updated;
+        logger(`日终整理未完成：${day}（${failures.join('；')}）`);
+        return { ...updated, ...result, skipped: Boolean(result.skipped), incomplete: true, failures };
+      }
+      updated = patch({ status: 'consolidated', attempts, consolidatedAt: now(), lastError: '' }) || updated;
       logger(`日终整理完成：${day}（${result.count} 条消息）`);
-      return { ...(updated || entry), ...result, skipped: Boolean(result.skipped) };
+      return { ...updated, ...result, skipped: Boolean(result.skipped) };
     })().catch((error) => {
+      const message = String(error?.message ?? error);
+      // 旧版本已经标成 consolidated 的天，补摘要失败时不要把它降级成 failed。
+      const keepStatus = entry.status === 'consolidated';
       index.updateRecent(day, {
-        status: 'failed',
+        status: keepStatus ? 'consolidated' : 'failed',
         attempts: Number(entry.attempts || 0) + 1,
-        lastError: String(error?.message ?? error),
-      });
+        lastError: message,
+      }, { sessionId: entry.sessionId });
+      logger(`日终整理失败：${day}（${message}）`);
       throw error;
     }).finally(() => {
-      consolidateInflight.delete(day);
+      consolidateInflight.delete(inflightKey);
     });
-    consolidateInflight.set(day, task);
+    consolidateInflight.set(inflightKey, task);
     return task;
   }
 
   async function runPending({ limit = 10 } = {}) {
-    const rows = index.read().recent
-      .filter((item) => item.status === 'pending' || item.status === 'failed')
+    const state = index.read();
+    const activeSessionId = state.active?.sessionId || '';
+    const rows = state.recent
+      .filter((item) => item.sessionId !== activeSessionId)
+      .filter((item) => {
+        if (item.status === 'pending' || item.status === 'failed') return true;
+        // 回收过的会话也要补整理，否则那天没有档案、也没有记忆。
+        if (item.status === 'retired' && !item.consolidatedAt) return true;
+        // 旧版本把摘要失败当成已完成：只补摘要，consolidateDay 内部不会重跑模型。
+        // 补三次还不行就停手，避免每次启动都去撞同一天。
+        if (item.status === 'consolidated' && Number(item.attempts || 0) < 3
+          && daySummarizer && typeof archive?.summaryStatus === 'function'
+          && archive.summaryStatus(item.day).status === 'failed') return true;
+        return false;
+      })
       .slice(0, safeLimit(limit, 10, 100));
     const results = [];
     for (const row of rows) {
       if (!row.archivedAt) {
         try {
-          results.push(await archiveDay(row.day));
+          results.push(await archiveDay(row.day, { sessionId: row.sessionId }));
         } catch (error) {
           results.push({ day: row.day, archiveError: String(error?.message ?? error) });
         }
       }
       try {
-        results.push(await consolidateDay(row.day));
+        results.push(await consolidateDay(row.day, { sessionId: row.sessionId }));
       } catch (error) {
         results.push({ day: row.day, error: String(error?.message ?? error) });
       }
@@ -627,6 +703,8 @@ export function createSessionService({
     const id = String(sessionId || '').trim();
     if (!id) throw new Error('sessionId is required');
     if (!adapter) throw new Error('DSH session adapter is not available');
+    const before = index.findBySession(id) || index.find(currentDay());
+    const day = before?.day || '';
     await adapter.archive(id, { stopActivity: true });
     const state = index.read();
     if (state.active?.sessionId === id) {
@@ -634,9 +712,26 @@ export function createSessionService({
     }
     let found = null;
     for (const item of index.read().recent) {
-      if (item.sessionId === id) found = index.updateRecent(item.day, { status: 'retired', archivedAt: now() });
+      if (item.sessionId === id) {
+        found = index.updateRecent(item.day, {
+          status: 'retired',
+          retiredAt: now(),
+          archivedAt: now(),
+        }, { sessionId: id });
+      }
     }
-    return found || { sessionId: id, archivedAt: now() };
+    const result = found || { sessionId: id, archivedAt: now() };
+    // 回收不等于「不用整理」：DSH 会话已经归档，但档案、记忆、摘要还得补上。
+    // 放在后台跑，接口本身立即返回；失败留 pending，下次启动 runPending 重试。
+    if (day && options.autoConsolidate) {
+      queueMicrotask(() => {
+        archiveDay(day, { sessionId: id })
+          .catch((error) => logger(`回收后归档失败 ${day}：${error?.message ?? error}`))
+          .finally(() => consolidateDay(day, { sessionId: id })
+            .catch((error) => logger(`回收后整理失败 ${day}：${error?.message ?? error}`)));
+      });
+    }
+    return result;
   }
 
   async function bootstrap() {
