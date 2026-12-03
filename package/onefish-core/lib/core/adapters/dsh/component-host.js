@@ -19,7 +19,13 @@ export async function registerChildComponents({ core, entries = [], logger = () 
       const module = await load(entry);
       const create = module?.[entry.factory];
       if (typeof create !== 'function') throw new Error(`组件没有导出 ${entry.factory}`);
-      const handle = await core.components.register(create());
+      const component = create();
+      // 入口 id 和清单 id 必须一致：否则一个写错的文件会占用别人的状态目录和配置。
+      const manifestId = String(component?.manifest?.id || '').trim();
+      if (id && manifestId && id !== manifestId) {
+        throw new Error(`组件 id 与清单不一致：入口 ${id} / 清单 ${manifestId}`);
+      }
+      const handle = await core.components.register(component);
       handles.push(handle);
       if (handle.status === 'running') {
         loaded.push(id);

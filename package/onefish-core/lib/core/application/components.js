@@ -16,6 +16,24 @@ function semverSatisfies(actual, range) {
   return r === actual;
 }
 
+/** 配置快照：组件拿到的是深冻结副本，改它不会影响 Core 的实时配置。 */
+function deepFreeze(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) deepFreeze(value[key]);
+  return value;
+}
+
+function snapshotComponentConfig(config, componentId) {
+  const value = config?.components?.[componentId];
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return Object.freeze({});
+  try {
+    return deepFreeze(JSON.parse(JSON.stringify(value)));
+  } catch {
+    return Object.freeze({});
+  }
+}
+
 export function createComponentRegistry({
   core,
   componentStore,
@@ -59,12 +77,13 @@ export function createComponentRegistry({
   }
 
   function makeScope(manifest) {
-    const stateDir = componentStore.ensure(manifest.id);
-    return Object.freeze({
+    // 声明 state:false 的组件不落地，也不该拿到一个状态目录。
+    const stateDir = manifest.state ? componentStore.ensure(manifest.id) : '';
+    const scope = {
       id: manifest.id,
       manifest,
       stateDir,
-      config: config.components?.[manifest.id] || {},
+      config: snapshotComponentConfig(config, manifest.id),
       session: Object.freeze({
         ensureToday: (...args) => core.session.ensureToday(...args),
         current: () => core.session.current(),
@@ -74,20 +93,14 @@ export function createComponentRegistry({
         },
         onOutbound: (handler) => onOutbound(manifest.id, handler),
       }),
-      ...(manifest.capabilities.jobs && core.reminders?.forComponent
-        ? { reminders: core.reminders.forComponent(manifest.id) }
-        : {}),
+      // 只读：人格和记忆的写入权归 Core/主人，组件不能改。
       persona: Object.freeze({
         get: () => core.persona.get(),
         list: () => core.persona.list(),
-        update: (text) => core.persona.update(text),
         block: (opts) => core.persona.block(opts),
       }),
       memory: Object.freeze({
         search: (query, opts) => core.memory.search(query, opts),
-        add: (input) => core.memory.add(input),
-        update: (id, patch) => core.memory.update(id, patch),
-        remove: (id) => core.memory.remove(id),
         list: (opts) => core.memory.list(opts),
         blocks: () => core.memory.blocks(),
       }),
@@ -99,12 +112,24 @@ export function createComponentRegistry({
           return core.bootPack.build({ day, workspace: active });
         },
       }),
-    });
+    };
+    if (manifest.capabilities.jobs && core.reminders?.forComponent) {
+      scope.reminders = core.reminders.forComponent(manifest.id);
+    }
+    return Object.freeze(scope);
   }
 
   async function register(component) {
     const manifest = validateComponentManifest(component?.manifest);
-    if (records.has(manifest.id)) throw new Error(`component already registered: ${manifest.id}`);
+    const existing = records.get(manifest.id);
+    if (existing) {
+      if (existing.status === 'starting' || existing.status === 'running') {
+        throw new Error(`component already registered: ${manifest.id}`);
+      }
+      // 停掉或启动失败的组件允许重新注册（例如换配置后重新启用）。
+      outboundListeners.delete(manifest.id);
+      records.delete(manifest.id);
+    }
     if (!semverSatisfies(version, manifest.core)) {
       throw new Error(`component ${manifest.id} requires core ${manifest.core}, current ${version}`);
     }
@@ -144,6 +169,8 @@ export function createComponentRegistry({
       logger(`组件停止失败 ${componentId}：${error?.message ?? error}`);
     }
     record.status = 'stopped';
+    // 停掉的组件不能再收到 assistant 文本，否则等于还在运行。
+    outboundListeners.delete(componentId);
     return true;
   }
 

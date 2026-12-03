@@ -179,15 +179,12 @@ scope.reminders.list(options)
 scope.reminders.cancel(id)
 scope.reminders.status()
 
+// 只读：人格和记忆的写入权归 Core / 主人
 scope.persona.get()
 scope.persona.list()
-scope.persona.update(text)
 scope.persona.block(opts)
 
 scope.memory.search(query, opts)
-scope.memory.add(input)
-scope.memory.update(id, patch)
-scope.memory.remove(id)
 scope.memory.list(opts)
 scope.memory.blocks()
 
@@ -197,8 +194,9 @@ scope.bootPack.preview()
 规则：
 
 - `scope.id` / `componentId` 由 Core 自动提供，组件不要自己伪造；
-- `scope.config` 在 v1 是只读快照；
-- `scope.stateDir` 是组件唯一可写的目录；
+- `scope.config` 是深冻结的只读快照，改它不会影响 Core 配置；
+- `scope.stateDir` 是组件唯一可写的目录；声明 `state: false` 的组件不会得到目录（值为 `''`）；
+- `scope.persona` / `scope.memory` 只读，没有 `update` / `add` / `remove`；
 - `scope.reminders` 只在声明 `jobs: true` 时出现，且只能操作当前组件自己的单次事项；到期处理、安静窗口与会话投递由 Core 统一负责；
 - 不要直接读取 core 的 `persona.md`、memory、session-index、archive 或定时记事文件。
 
@@ -375,7 +373,8 @@ ONEFISH_COMPONENT_CONFIG_FILE
 - ❌ `import '../../onefish-core/lib/core/...'`
 - ❌ 直接调用 `ctx.sessionController.prompt`
 - ❌ 直接调用 `/dsh-onefish-core/api/*`
-- ❌ 读写 core 的 persona / memory / session-index / archive
+- ❌ 写 core 的 persona / memory（scope 只提供只读接口）
+- ❌ 读写 core 的 session-index / archive
 - ❌ 自己伪造 `componentId`
 - ❌ `tool` 模式又依赖 Core 自动转发
 - ❌ 在日志里打印 token、cookie、完整用户隐私
