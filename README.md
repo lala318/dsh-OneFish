@@ -39,6 +39,7 @@ OneFish/
 - [ADR-0006：对话节奏、空闲钟与记忆维护](docs/adr/0006-rhythm-and-memory.md)
 - [ADR-0007：每轮记忆召回](docs/adr/0007-memory-recall.md)
 - [ADR-0008：OneFish 只对话，执行交给工作会话](docs/adr/0008-work-sessions.md)
+- [ADR-0009：上下文注入走 agent/pre-step](docs/adr/0009-context-injection.md)
 - [组件接入规范](docs/guides/COMPONENT-INTEGRATION.md)
 
 ## 安装 / 注册
@@ -66,8 +67,8 @@ npm run setup
 - **消息历史、上下文、会话 UI 归 DSH**；
 - Core 只负责：每天新建日会话、封存旧日会话、把旧会话整理进全量档案；
 - 日会话默认放在 DSH 工作区 `onefish`（路径 `~/.dsh/OneFish`）；
-- 创建日会话后准备**开机包**，在首个 open turn/step 注入：core 全量记忆、人格卡、active 记忆、昨日摘要/近期档案、DSH 使用说明；
-- 开机包通过 `developer/message` 注入，不产生 user turn；设置页可预览；
+- 创建日会话后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 注入：core 全量记忆、人格卡、active 记忆、昨日摘要/近期档案、DSH 使用说明；
+- 开机包作为 user 消息前置注入（`source.kind=onefish-boot`），不额外产生 turn；设置页可预览；
 - 每轮 user turn 自动注入 `【当前时间】`，DSH 原生窗口直聊也保留时间；
 - 每轮用户消息还会自动召回 2~3 条相关旧记忆（【记忆召回】），首轮/短消息/空闲 prompt 跳过；
 - 空闲钟：按空闲时长与随机冷却触发主动 prompt（默认关闭，可在 `core/config.json` 开启）；
