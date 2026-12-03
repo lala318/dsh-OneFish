@@ -36,18 +36,22 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 ## 2. 当前状态（已验证）
 
 - `npm run doctor`：**11 通过 / 0 异常**。
-- `npm test`：**26 个文件全绿**。
+- `npm test`：**28 个文件全绿**。
 - 记忆：**612 条**（core 10 / active 531 / knowledge 60）；档案 **20 天**。
 - 会话索引：active day `2026-12-03`，20 条 recent 全部 `consolidated`。
-- 日摘要：`2026-11-30`、`2026-12-01`、`2026-12-02` 有；`11-28`、`11-29` 没有（见 §4.3）。
+- 日摘要：`2026-11-30`、`2026-12-01`、`2026-12-02` 有；`11-28`、`11-29` 没有（见 §4.2）。
 - 线上组件：`bili`、`self-reminder` 作为**子组件**装载成功。
-- MCP 条目：`onefish-core`、`onefish-bili`、`onefish-self-reminder`、`onefish-web-search`。
+- preset：`onefish-core`（对话/编排）与 `onefish-work`（执行）都已注册。
+- MCP 条目：`onefish-core`、`onefish-bili`、`onefish-self-reminder`（自定义 web-search MCP 已删除）。
 - QQ：组件 bundle `disabled: true`，MCP 已移除，状态文件仅留档。
 
 ## 3. 最近这轮做了什么
 
 | commit | 内容 |
 | --- | --- |
+| `3c2882a` | 工作会话：preset 拆成 `onefish-core` / `onefish-work`，新增 `lib/work-sessions.js` 与 6 个 `work_*` 工具；移除执行类工具；删除 web-search 组件与 MCP 条目 |
+| `18c2f73` | ADR-0008 保留 `read_image` |
+| `b58a582` | 新增 ADR-0008：OneFish 只对话，执行交给工作会话 |
 | `148674d` | 记忆接口加固：`maintain` 的 `day` 只认 `YYYY-MM-DD`（缺省用当前逻辑日），`POST /memory` 只透传白名单字段 |
 | `27b0661` | 清掉 echo 残留的 DSH bundle 声明，修文档里的旧数据根 |
 | `4817903` | 组件只作为 OneFish 子组件注册，删除 `onefishCore` 服务和 `componentApi` |
@@ -63,36 +67,36 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 ## 4. 下一回合待办
 
-### 4.1 P0：`web_fetch` 的 SSRF（owner 说安全往后放，但这是剩余里风险最高的）
-
-- 位置：`components/web-search/lib/mcp.mjs:24`（`fetchText`）、`:98`（`web_fetch` 工具）。
-- 现状：`z.string().url()` 只校验格式；不拦内网/回环/link-local、不限制重定向、`response.text()` 全量读入内存。
-- 建议：协议白名单 http/https → 解析主机 → DNS 解析后校验 IP（IPv4/IPv6 私网段、`::1`、`169.254.0.0/16`、`fc00::/7`）→ 手动 `redirect: 'manual'` 逐跳复检（最多 5 跳）→ 按 `content-length` + 流式读取限制 2 MB → 超时。
-- 验收：单测覆盖 `127.0.0.1`、`10.0.0.1`、`[::1]`、`file://`、跳转到内网、超大响应。该组件目前**没有测试文件**，可新建 `components/web-search/test/mcp.test.mjs`。
-
-### 4.2 P1：`isLoopback` 只看 Host 头
+### 4.1 P1：`isLoopback` 只看 Host 头
 
 - 位置：`package/onefish-core/lib/index.js:431`。
 - 现状：只看 `Host: 127.0.0.1`；若 DSH 监听在非回环地址，伪造 Host 可读接口。写操作另有同源检查（`:440`、`:483`）。
 - 建议：同时校验 `req.socket.remoteAddress` 属于回环（`127.0.0.0/8`、`::1`、`::ffff:127.*`）。
 - 验收：fake req 里 socket 远端为 `192.168.x.x` + Host 回环 → 403。
 
-### 4.3 P2：摘要回填 `11-28` / `11-29`（可选）
+### 4.2 P2：摘要回填 `11-28` / `11-29`（可选）
 
 - 现状：这两天被旧代码写脏后删掉了摘要，按“只回看最近 3 天”的策略没有自动补；boot pack 会退到规则提炼。
 - 如果确实要补：临时把 `lib/core/application/session.js` 里 `summaryCutoff` 的 `-3` 放宽到 `-6`，重载插件跑完再改回；不要直接手写 `.summary.md`（`sourceHash` 对不上会被覆盖）。
 - 优先级低：boot pack 只读“昨天”，这两天不会再用到。
 
-### 4.4 P2：QQ 组件残留（未跟踪，disabled）
+### 4.3 P2：QQ 组件残留（未跟踪，disabled）
 
 - `components/qq/` 仍是旧模型：导出 `apply` / `inject`、`package.json` 里有 `dsh.bundle`、README 提 `ctx.onefishCore.components.register`。
 - 该目录**不在 git 里**、bundle 已 `disabled: true`；只有恢复 QQ 线时才需要按子组件模型改写（参照 `components/bili`）。
 
-### 4.5 P3：其他
+### 4.4 P3：其他
 
 - `docs/reviews/*` 里的 `~/.dsh/onefish-core` 是历史评审快照，**不要改**。
 - 子组件清单硬编码在 `lib/index.js:127`：新增组件要同时改清单 + 文档，这是有意的（见 §5）。
 - `components/self-reminder` 的 MCP 进程通过 junction 引用 `package/onefish-core`（`npm ls` 里是 Junction），改 Core 后 MCP 进程要重启才生效。
+
+### 4.5 P2：工作会话的后续
+
+- **端到端验证**：preset 改动只影响新 Agent，现在的日会话仍带旧工具集；要新开一个 `onefish-core` 会话（或等新日会话）实测 `work_start → 完成通知 → work_read`。
+- **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
+- **逐 agent 隔离**：记忆/频道 MCP 是 profile 全局工具，工作会话也看得到；要做安全收口时在 `agent/created` 里用 `agent.ctx.tools.restrict` 按 preset 收窄。
+- **模型选择**：工作会话目前用默认模型；按任务选模型时给 `work_start` 加 `model` / `provider`，走 `sessionController.selectModel`。
 
 ## 5. 不要踩的坑
 
@@ -104,6 +108,8 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 6. **DSH 事件契约**：`developer/message` 必须落在 open turn/step；`session/event` 回调里 append 要 `queueMicrotask` 延后。
 7. **回收（retire）不等于丢掉**：归档后后台补 `archiveDay` + `consolidateDay`，仅 `autoConsolidate` 时执行。
 8. **不要动**：`components/qq/`（未跟踪、disabled）、`scripts/`（git 忽略）、profile 的 `cordis.patch.yml`（MCP 条目由 setup 脚本维护）。
+9. **工作会话是 Host 模块，不是 component**：`lib/work-sessions.js` 需要 `sessionController` / `agents` / `tools` / `workspaceRegistry`，component 的 scoped handle 拿不到；不要为了“统一组件模型”把它塞进 `components/`。
+10. **work_* 的可见性**：靠 `agentPresets.presetForSession(session) === 'onefish-core'` 判断；preset 改动只影响新会话，现有会话保留旧工具集。
 
 ## 6. 验证与排查
 
@@ -146,6 +152,7 @@ console.log(core.idle.status().firedToday, core.reminders.pendingDue({ at: Date.
 | 组件没起来 | `plugin.log` 的“子组件加载失败/启动失败”；`GET /api/components` 或设置页组件页 |
 | 定时记事不发 | `reminders.json` 的 `retryAt` / `leaseUntil`；`pendingDue().claimable` |
 | 记忆维护报错 | `audit/` 下当天文件；`plugin.log` 的“记忆维护” |
+| 工作会话没建起来 / 没通知 | `plugin.log` 的“工作会话”行；`state/work-sessions.json` 的 `status` / `pendingNotice`；`config.work.enabled` 与 profile 里 `preset-onefish-work` 是否 active |
 
 ## 7. 加一个新组件的步骤
 
