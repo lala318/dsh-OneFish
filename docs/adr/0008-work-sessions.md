@@ -39,14 +39,15 @@ DSH 已经提供了拆分所需的能力：
 - **OneFish 不做执行**：不写文件、不跑命令、不管理后台任务、不派生 subagent。
 - **工作会话不做对话**：没有长期记忆和频道工具，不接待主人；需要决策时把问题写进汇报，由 OneFish 转述。
 - 两者共享同一个 DSH profile，但互不继承对方的能力。
+- 记忆/频道 MCP 工具由 profile 全局注册，工作会话同样可见；v1 不做逐 agent 隔离（见「负面 / 风险」）。
 
 ### 2. OneFish 的工具面
 
 保留：
 
 - `persona`、`tool-ask-user`、`tool-todo`、compaction 组；
-- 四个 MCP：`onefish-core`（记忆/人格/会话状态）、`onefish-bili`、`onefish-self-reminder`、`onefish-web-search`；
-- 联网搜索：自定义 MCP 的 `web_search`（Bing），不装 DSH 原生 `tool-web`；
+- 三个 MCP：`onefish-core`（记忆/人格/会话状态）、`onefish-bili`、`onefish-self-reminder`；
+- 联网搜索：DSH 原生 `tool-web`，只开 `search`、关掉 `fetch`；
 - `tool-fs` 的 **`read` + `read_image`**（`write` / `edit` / `apply_patch` 全部关闭）；
 - 新增的会话编排工具（见 §4）。
 
@@ -56,8 +57,7 @@ DSH 已经提供了拆分所需的能力：
 - `tool-pwsh` / `tool-bash`；
 - `tool-jobs`；
 - `tool-subagent` / `tool-subagent-control`；
-- `tool-web`（整个移除：不装原生搜索/抓取）；
-- 自定义 MCP 里的 `web_fetch`（见 §5）。
+- 整个 `components/web-search` 组件与 profile 里的 `mcp-onefish-web-search` 条目（见 §5）。
 
 保留 `read` / `read_image` 的理由：回答“这个文件里写了什么”“这张图是什么”这类对话级问题，不值得开一个工作会话；只读也不破坏“OneFish 不动手”的边界。两者拿到的内容仍然只是原文/图片，不因此获得写权限；`read_image` 需要当前模型声明图像输入且挂载了附件存储。
 
@@ -91,14 +91,15 @@ DSH 已经提供了拆分所需的能力：
 
 ### 5. web 工具与 §4.1
 
-- 删除自定义组件 `components/web-search` 里的 `web_fetch`（`components/web-search/lib/mcp.mjs`），该 MCP 只保留 `web_search`；
-- OneFish 的 preset 移除 `tool-web`，搜索统一走 Bing MCP，不再有第二条搜索路径；
-- 工作会话用 DSH 原生 `tool-web`，`search` 和 `fetch` 都开。
-- 这样一来，HANDOFF §4.1 记录的 SSRF 代码被直接删除，不再需要单独加固；若以后重新给 OneFish 开抓取，按 §4.1 的方案实现（协议白名单、IP 校验、逐跳重定向复检、体积上限、超时）。
+- 采用 DSH 原生 web：OneFish 的 `tool-web` 只开 `search`、关掉 `fetch`；工作会话的 `tool-web` 两个都开。
+- 删除整个 `components/web-search` 组件（含 `web_fetch` 的 SSRF 代码）与它在 profile 里的 `mcp-onefish-web-search` 条目，搜索不再保留第二条 MCP 路径。
+- 选择原生的理由：工具按 preset 隔离、结果带 summary/日期且支持多 query、跟随 DSH 升级；代价是搜索走 DeepSeek Search API 计费，且账号无凭据时 `web_search` 会从该步工具列表消失。
+- HANDOFF §4.1 记录的 SSRF 代码随组件删除；若以后重新给 OneFish 开抓取，按 §4.1 的方案实现（协议白名单、IP 校验、逐跳重定向复检、体积上限、超时）。
 
 ### 6. 归属、可见性与权限
 
-- 编排工具由 `onefish-core` 这个 Host 插件注册，用 `when` 判断当前 agent 记录的 preset 是否为 `onefish-core`；标准会话和工作会话都看不到。
+- **编排能力放在 Core 的 Host 层**：新增 `lib/work-sessions.js`，由 `lib/index.js` 装配。不做成 `components/*` 内部组件：component 按 ADR-0005 只拿 scoped handle，不能访问 `sessionController` / `agents` / `tools`，做不成这件事；硬做需要把组件契约升到 v2 并让 Core 代注册工具，只是多一层。也不新增第二个顶层 bundle。
+- 工具由 Host 插件注册，用 `when` 判断当前 agent 记录的 preset 是否为 `onefish-core`；标准会话和工作会话都看不到。
 - 工作会话由 Core 通过 `sessionController.create({ agentPreset: 'onefish-work', workspaceId })` 创建，随后 `rename` + `prompt`。
 - 工作会话的权限继承创建时的全局默认（当前是 `danger-full-access` / `never`）。这是本决策最大的风险：OneFish 读到不可信内容后可以指挥一个全权限的编码 agent。缓解措施：
   - OneFish 的提示词要求破坏性操作（删除、重装、推送、改系统配置）先向主人确认；
@@ -145,6 +146,7 @@ DSH 已经提供了拆分所需的能力：
 
 - 一次任务多一轮编排成本和一次模型调用；短任务反而更慢，OneFish 要学会判断什么值得派活；
 - 工作会话的权限默认很宽，提示词层面的“先确认”不是硬约束；
+- 记忆/频道 MCP 是全局工具，工作会话也能调用（可以写记忆、发 B站消息）；v1 没有逐 agent 隔离，恢复 QQ 线或做安全收口时要处理；
 - 编排工具是 Host 侧自研代码，需要自己维护 registry、归属校验和通知去重；
 - `session_list` 和 `work_status` 依赖 DSH 的会话列表/状态接口，DSH 升级时要复查；
 - 已存在的日会话不会立刻失去写工具，过渡期两种能力并存。
@@ -169,22 +171,30 @@ MCP 进程拿不到 `sessionController`，只能走 HTTP/鉴权或直接改会�
 
 ## 验收标准
 
-- `onefish-core` 的 preset 里不再出现 `glob` / `grep` / `pwsh` / `bash` / `job_*` / `subagent` / `tool-web`，只保留 `read` / `read_image`；
+- `onefish-core` 的 preset 里不再出现 `glob` / `grep` / `pwsh` / `bash` / `job_*` / `subagent`，只保留 `read` / `read_image` 和 search-only 的 `tool-web`；
 - 新开的 OneFish 会话看不到写文件和执行命令的工具，看得到 `work_*`；
 - 标准 preset 和工作会话看不到 `work_*`；
 - `work_start` 能建出 `Work · …` 会话、在指定目录里跑 `onefish-work`，并把任务送进去；
 - 工作会话完成后，OneFish 只收到一条 `【工作会话完成】` 通知，重复 `turn/end` 不会重复通知；
 - `work_stop` 能取消；`work_read` 只返回正文且有上限；
 - 已存在的日会话在过渡期仍可用，新日会话起按新工具面运行；
-- 自定义 MCP 的 `web_fetch` 已删除，`components/web-search` 不再暴露抓取能力；
+- 自定义 `components/web-search` 已删除，profile 不再有 `mcp-onefish-web-search` 条目；
 - `npm test` 通过，`npm run doctor` 无异常。
 
 ## 实现状态
 
-未开始。本轮只记录决策；实现按以下顺序推进：
+已实现（2026-12-03）：preset 拆分、`lib/work-sessions.js`、6 个工具、完成通知、`work` 配置、web-search 组件删除、测试与线上重载。
 
-1. preset 拆分与工具增删（含 `onefish-work` 声明、提示词与开机包文案）；
-2. `work_*` 工具、registry、归属校验；
-3. 完成通知与 pending；
-4. 删除自定义 `web_fetch`、更新组件与安装脚本；
-5. 测试、文档与线上验收。
+落点：
+
+- preset：[`presets/onefish-core.patch.yml`](../../package/onefish-core/presets/onefish-core.patch.yml) 同时声明 `onefish-core` 与 `onefish-work`；
+- 编排：[`lib/work-sessions.js`](../../package/onefish-core/lib/work-sessions.js)，工具用 `when` + `agentPresets.presetForSession()` 限定到 `onefish-core`；
+- 状态：`~/.dsh/onefish-data/state/work-sessions.json`；
+- 通知前缀 `【工作会话完成】` 已加入 `domain/day-messages.js` 的注入前缀表；
+- 测试：`test/work-sessions.test.mjs`、`test/preset-tools.test.mjs`。
+
+限制：
+
+- preset 只影响新 Agent；现有日会话仍带旧工具集，需等新会话才按新工具面运行；
+- 工作会话端到端（真实建会话、跑任务、通知）需要在新开的 `onefish-core` 会话里验证；
+- v1 没有工作会话设置页和逐 agent 的 MCP 隔离。

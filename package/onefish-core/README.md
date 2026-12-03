@@ -8,7 +8,8 @@
 - 内部子组件：Core 从 `components/*/lib/index.js` 装载B站与自用定时记事，并注册到 Core component registry；它们不是独立DSH bundle
 - Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / idle_* / persona_get / session_get）
 - B站与定时记事的 MCP server 仍可单独注册为工具入口；这不等于组件包进入profile bundles
-- agent preset：`presets/onefish-core.patch.yml`
+- agent preset：`onefish-core`（对话/记忆/频道/编排）与 `onefish-work`（执行：读写文件、命令、后台任务、完整 web）
+- 工作会话工具：`session_list`、`work_start`、`work_send`、`work_status`、`work_read`、`work_stop`（只对 `onefish-core` preset 可见）
 
 ## 暂不参与的组件
 
@@ -88,7 +89,7 @@ npm run doctor -- --init   # 顺手补人格卡和 config.json
 | 组件 | 已登记组件的状态 / 版本 / 能力 / 启动错误（只读，启停归 DSH 加载流程） |
 | 自检 | 环境检查清单 + 一键初始化结果 |
 
-配置写入 `<数据根>/config.json`。**保存后能立即生效的只有 `idleClock`**（它有自己的 configure），其余字段由各服务启动时快照，需要重启插件；保存结果的提示里会分开写明。
+配置写入 `<数据根>/config.json`。**保存后能立即生效的只有 `idleClock`**（它有自己的 configure），其余字段由各服务启动时快照，需要重启插件；保存结果的提示里会分开写明。工作会话没有设置页，配置在 `config.json` 的 `work` 段。
 
 > **token / 预算不在 core**：core 不计费、不记账（旧 SurfCore 那套 token 管理没有搬过来）。要按天限额度，那是宿主或组件侧的事，这里不假装有。
 
@@ -115,6 +116,7 @@ POST /dsh-onefish-core/api/characters/switch  # { id } 只改当前角色
 - 记忆向量索引：`~/.dsh/onefish-data/characters/<角色>/memory/vectors/index.jsonl`（默认 bge-small-zh-v1.5 ONNX；模型不可用时自动回退本地 hash）。
 - 记忆整理：模型输出 JSON ops，`memory-consolidate` 校验后落库；人工只保留删除/手动添加。
 - 空闲钟状态：`~/.dsh/onefish-data/state/idle-clock.json`。
+- 工作会话登记：`~/.dsh/onefish-data/state/work-sessions.json`（归属、状态、最后通知的 turn）。
 - 日会话索引：`~/.dsh/onefish-data/state/session-index.json`（只存 day → sessionId，不存消息）。
 - 全量档案：`~/.dsh/onefish-data/archive/days/YYYY-MM-DD.jsonl`。
 - 日摘要：`~/.dsh/onefish-data/archive/digests/YYYY-MM-DD.md`。
@@ -175,6 +177,41 @@ embedding 配置：
 
 模型目录需要 `model.onnx`、`vocab.txt`、`tokenizer_config.json`；runtime 目录需要可用的 `onnxruntime-node`。未配置时按默认路径自动查找，仍失败则回退 hash。
 
+
+## 工作会话
+
+OneFish 自己不写文件、不执行命令、不跑后台任务。需要落地执行（读代码、改文件、跑命令、跑测试、操作电脑）时，用 `work_start` 把任务交给一个独立的工作会话；工作会话用 `onefish-work` preset，在指定目录里执行，结束后按固定格式汇报。
+
+| 工具 | 作用 |
+| --- | --- |
+| `session_list` | 只读列会话：默认自己派出的工作会话，`scope=all` 看全部普通会话 |
+| `work_start` | 建工作会话、起标题、把任务作为第一轮 prompt 投递；同一个调用 id 幂等 |
+| `work_send` | 给自己的工作会话追加消息 |
+| `work_status` | 查运行状态和最近输出；`waitMs` 可短等 |
+| `work_read` | 读最近正文（条数和字数有上限） |
+| `work_stop` | 取消当前 turn，可选归档隐藏 |
+
+完成通知：工作会话 `turn/end` 后，Core 把最后一条助手正文截断，用 `agent.followup` 发回 OneFish，前缀 `【工作会话完成】`；同一 turn 只通知一次，OneFish 不在线时存成 pending，下一次 `work_status` 读取。
+
+配置（`config.json`）：
+
+```json
+{
+  "work": {
+    "enabled": true,
+    "preset": "onefish-work",
+    "defaultCwd": "",
+    "maxActive": 2,
+    "resultMaxChars": 1200,
+    "waitMaxMs": 90000,
+    "notifyOwner": true
+  }
+}
+```
+
+`defaultCwd` 为空时用 `~/.dsh/OneFish-work`（不存在会创建）；`work_start` 的 `cwd` 可以覆盖。工作会话继承创建时的全局权限预设。
+
+> preset 改动只影响新会话；已存在的日会话保留原来的工具集。工作会话目前没有设置页，改 `config.json` 后重载插件生效。
 
 ## 会话生命周期
 

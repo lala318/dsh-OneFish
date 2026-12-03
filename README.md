@@ -10,6 +10,7 @@ OneFish/
 │     │  ├─ index.js       # DSH 宿主
 │     │  ├─ client.js      # 设置页
 │     │  ├─ mcp-core.mjs   # MCP server
+│     │  ├─ work-sessions.js # 工作会话编排（work_* 工具）
 │     │  └─ core/
 │     │     ├─ domain/     # 纯规则：日切 / 摘要 / 配置归一化
 │     │     ├─ application/# 用例：人格 / 记忆 / 日会话 / 开机包
@@ -70,6 +71,7 @@ npm run setup
 - 每轮 user turn 自动注入 `【当前时间】`，DSH 原生窗口直聊也保留时间；
 - 每轮用户消息还会自动召回 2~3 条相关旧记忆（【记忆召回】），首轮/短消息/空闲 prompt 跳过；
 - 空闲钟：按空闲时长与随机冷却触发主动 prompt（默认关闭，可在 `core/config.json` 开启）；
+- 工作会话：OneFish 自己不写文件、不跑命令；需要执行时用 `work_start` 交给 `onefish-work` 会话，完成后自动通知，细节用 `work_read` 查、`work_stop` 停止；
 - 记忆：遗忘曲线衰减、bge-small-zh-v1.5 语义向量、日终模型 ops 提炼（核心/主动/知识分层），模型自动管理，人工只删除/手动添加；
 - 逻辑日默认 **04:00**；
 - “回收”是归档/隐藏，不删除历史。
