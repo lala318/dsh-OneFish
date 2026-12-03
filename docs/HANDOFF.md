@@ -36,7 +36,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 ## 2. 当前状态（已验证）
 
 - `npm run doctor`：**11 通过 / 0 异常**。
-- `npm test`：**28 个文件全绿**。
+- `npm test`：**29 个文件全绿**。
 - 记忆：**612 条**（core 10 / active 531 / knowledge 60）；档案 **20 天**。
 - 会话索引：active day `2026-12-03`，20 条 recent 全部 `consolidated`。
 - 日摘要：`2026-11-30`、`2026-12-01`、`2026-12-02` 有；`11-28`、`11-29` 没有（见 §4.2）。
@@ -49,6 +49,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 | commit | 内容 |
 | --- | --- |
+| `a1ee969` | 上下文注入改走 `agent/pre-step`：开机包/时间戳/召回不再写 `developer/message`（会被 DSH 丢弃），模型现在真的能看到 |
 | `3c2882a` | 工作会话：preset 拆成 `onefish-core` / `onefish-work`，新增 `lib/work-sessions.js` 与 6 个 `work_*` 工具；移除执行类工具；删除 web-search 组件与 MCP 条目 |
 | `18c2f73` | ADR-0008 保留 `read_image` |
 | `b58a582` | 新增 ADR-0008：OneFish 只对话，执行交给工作会话 |
@@ -110,6 +111,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 8. **不要动**：`components/qq/`（未跟踪、disabled）、`scripts/`（git 忽略）、profile 的 `cordis.patch.yml`（MCP 条目由 setup 脚本维护）。
 9. **工作会话是 Host 模块，不是 component**：`lib/work-sessions.js` 需要 `sessionController` / `agents` / `tools` / `workspaceRegistry`，component 的 scoped handle 拿不到；不要为了“统一组件模型”把它塞进 `components/`。
 10. **work_* 的可见性**：靠 `agentPresets.presetForSession(session) === 'onefish-core'` 判断；preset 改动只影响新会话，现有会话保留旧工具集。
+11. **`developer/message` 不能传文本上下文**：DSH 的 `projectToolUpdates` 只保留工具声明更新，文本型 `developer/message` 在轨迹里可见但不会进入模型请求。开机包/时间戳/召回统一走 `lib/context-injector.js` 的 `agent/pre-step` 注入（ADR-0009）；`session-adapter.injectContext` 已 deprecated。
 
 ## 6. 验证与排查
 
@@ -153,6 +155,7 @@ console.log(core.idle.status().firedToday, core.reminders.pendingDue({ at: Date.
 | 定时记事不发 | `reminders.json` 的 `retryAt` / `leaseUntil`；`pendingDue().claimable` |
 | 记忆维护报错 | `audit/` 下当天文件；`plugin.log` 的“记忆维护” |
 | 工作会话没建起来 / 没通知 | `plugin.log` 的“工作会话”行；`state/work-sessions.json` 的 `status` / `pendingNotice`；`config.work.enabled` 与 profile 里 `preset-onefish-work` 是否 active |
+| 模型看不到开机包/时间戳/召回 | 先在轨迹里确认对应 user 消息的 `source.kind` 是否为 `onefish-*`；再看 `plugin.log` 的“上下文注入已启用”和 `contextInjector` 失败日志；确认会话 preset 是 `onefish-core` 且是活动日会话 |
 
 ## 7. 加一个新组件的步骤
 

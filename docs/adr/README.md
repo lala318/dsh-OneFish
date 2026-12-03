@@ -12,6 +12,7 @@
 | [0006](0006-rhythm-and-memory.md) | 对话节奏、空闲钟与记忆维护 | Accepted |
 | [0007](0007-memory-recall.md) | 每轮记忆召回 | Accepted |
 | [0008](0008-work-sessions.md) | OneFish 只对话，执行交给工作会话 | Accepted |
+| [0009](0009-context-injection.md) | 上下文注入走 agent/pre-step，不用 developer/message | Accepted |
 
 约定：
 
