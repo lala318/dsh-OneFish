@@ -634,10 +634,11 @@ export function createSessionService({
 
       const attempts = Number(updated.attempts || 0) + 1;
       if (failures.length) {
+        // 旧版本已标 consolidated 的天只补摘要；补不上时保持原状态，别把它降级。
         updated = patch({
-          status: 'pending',
+          status: legacyDone ? 'consolidated' : 'pending',
           attempts,
-          consolidatedAt: 0,
+          ...(legacyDone ? {} : { consolidatedAt: 0 }),
           lastError: failures.join('; '),
         }) || updated;
         logger(`日终整理未完成：${day}（${failures.join('；')}）`);
