@@ -15,6 +15,8 @@ const stateDir = path.join(temp, 'state');
 fs.mkdirSync(stateDir, { recursive: true });
 
 const followups = [];
+const logs = [];
+const listeners = new Map();
 const agents = new Map([
   ['owner-1', { session: { id: 'owner-1' }, followup: (message) => followups.push(message) }],
   ['owner-2', { session: { id: 'owner-2' }, followup: (message) => followups.push(message) }],
@@ -92,6 +94,10 @@ const ctx = {
     if (name === 'workspaceRegistry') return workspaceRegistry;
     return undefined;
   },
+  on(event, handler) {
+    listeners.set(event, handler);
+    return () => { if (listeners.get(event) === handler) listeners.delete(event); };
+  },
 };
 
 const core = {
@@ -110,12 +116,37 @@ const core = {
   log: () => {},
 };
 
-const service = createWorkSessionTools({ core, ctx, sessionController, workspaceRegistry });
+const service = createWorkSessionTools({
+  core,
+  ctx,
+  sessionController,
+  workspaceRegistry,
+  logger: (line) => logs.push(String(line)),
+});
 const definitions = new Map(service.definitions.map((definition) => [definition.name, definition]));
 const exec = (owner, callId) => ({ agent: { session: { id: owner } }, callId, signal: undefined });
 
 function readState() {
   return JSON.parse(fs.readFileSync(service.stateFile, 'utf8'));
+}
+
+/** 假 agent：session.preset 模拟投影，session.header.agentPreset 模拟 header 兜底。 */
+function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = preset } = {}) {
+  const calls = [];
+  const tools = {
+    calls,
+    definitions: () => names.map((name) => ({ name })),
+    restrict(filter) {
+      calls.push(filter);
+      if (throwOnRestrict) throw new Error('restrict boom');
+      return () => {};
+    },
+  };
+  const header = headerPreset === undefined ? {} : { agentPreset: headerPreset };
+  return {
+    agent: { id, session: { ...(preset ? { preset } : {}), header }, ctx: { tools } },
+    tools,
+  };
 }
 
 /** 拆开 work_read 的分页页脚；body 是原样正文，不含页脚。 */
@@ -147,6 +178,61 @@ try {
   assert.equal(when({ agent: { session: { preset: 'onefish-core' } } }), true);
   assert.equal(when({ agent: { session: { preset: 'onefish-work' } } }), false);
   assert.equal(when({ agent: { session: { preset: 'standard' } } }), false);
+
+  // 逐 agent 隔离：onefish-work 摘三组 MCP 工具 + 三个通用资源工具，不碰 read
+  const agentCreated = listeners.get('agent/created');
+  assert.ok(agentCreated, '应注册 agent/created 监听');
+  const toolNames = [
+    'read',
+    'pwsh',
+    'mcp__onefish-core__memory_search',
+    'mcp__onefish-bili__bili_status',
+    'mcp__onefish-self-reminder__self_reminder_add',
+    'list_mcp_resources',
+    'list_mcp_resource_templates',
+    'read_mcp_resource',
+    'mcp__other-server__tool',
+  ];
+  const expectedDeny = [
+    'mcp__onefish-core__memory_search',
+    'mcp__onefish-bili__bili_status',
+    'mcp__onefish-self-reminder__self_reminder_add',
+    'list_mcp_resources',
+    'list_mcp_resource_templates',
+    'read_mcp_resource',
+  ].sort();
+  const workAgent = makeAgent('agent-work-1', 'onefish-work', toolNames);
+  agentCreated({ agent: workAgent.agent });
+  assert.equal(workAgent.tools.calls.length, 1);
+  assert.deepEqual([...workAgent.tools.calls[0].deny].sort(), expectedDeny);
+  assert.ok(!workAgent.tools.calls[0].deny.includes('read'), '不能误伤 read');
+  assert.ok(!workAgent.tools.calls[0].deny.includes('mcp__other-server__tool'));
+
+  // onefish-core 会话不受影响
+  const coreAgent = makeAgent('agent-core-1', 'onefish-core', toolNames);
+  agentCreated({ agent: coreAgent.agent });
+  assert.equal(coreAgent.tools.calls.length, 0, 'core 会话不应被 restrict');
+
+  // restrict 抛错：只记日志，绝不冒泡
+  const boomAgent = makeAgent('agent-work-2', 'onefish-work', toolNames, { throwOnRestrict: true });
+  assert.doesNotThrow(() => agentCreated({ agent: boomAgent.agent }));
+  assert.equal(boomAgent.tools.calls.length, 1);
+  assert.ok(logs.some((line) => line.includes('隔离失败')), 'restrict 抛错应记日志');
+
+  // 同一 agent 触发两次只 restrict 一次
+  agentCreated({ agent: workAgent.agent });
+  assert.equal(workAgent.tools.calls.length, 1, '同一 agent 不应重复 restrict');
+
+  // 投影拿不到时用 header.agentPreset 兜底
+  const fallbackAgent = makeAgent('agent-work-3', '', toolNames, { headerPreset: 'onefish-work' });
+  agentCreated({ agent: fallbackAgent.agent });
+  assert.equal(fallbackAgent.tools.calls.length, 1, 'header.agentPreset 应能兜底');
+
+  // 投影和 header 都拿不到：跳过并记日志，不误当 core
+  const unknownAgent = makeAgent('agent-unknown', '', toolNames, { headerPreset: undefined });
+  agentCreated({ agent: unknownAgent.agent });
+  assert.equal(unknownAgent.tools.calls.length, 0);
+  assert.ok(logs.some((line) => line.includes('无法确定 preset')));
 
   // work_start：建会话、起名、投递、登记归属
   const started = await definitions.get('work_start').execute(
@@ -329,6 +415,17 @@ try {
   assert.equal(savedTurn2, '第二回合的输出。');
   assert.ok(!savedTurn2.includes('第一段汇报开头'), '下个 turn 的落盘不应带上一个 turn');
   assert.equal(readState().items.find((item) => item.id === 'session-work-2').status, 'done');
+
+  // 调用方传入的 title 已带 Work · 前缀时，不再叠加成「Work · Work · …」
+  const titledRun = await definitions.get('work_start').execute(
+    { task: '标题前缀测试', title: 'Work · 测试标题', cwd: '' },
+    exec('owner-1', 'call-15'),
+  );
+  const titledItem = readState().items.find((item) => item.callId === 'call-15');
+  assert.equal(titledItem.title, 'Work · 测试标题');
+  assert.equal((titledItem.title.match(/Work\s*·/gi) || []).length, 1, '最终标题只能有一个 Work 前缀');
+  assert.match(titledRun, /标题：Work · 测试标题/);
+  assert.doesNotMatch(titledRun, /Work · Work/);
 
   console.log('✅ 工作会话编排测试通过');
 } finally {
