@@ -54,6 +54,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 | commit | 内容 |
 | --- | --- |
+| `c5cfcfb` | 工作会话隔离补漏：加载时回填存量 worker + 订阅 `tools/change` 增量补摘 MCP（接 `0081e04`），带重入 guard 与记账回滚 |
 | `00754b3` | 把 `【当前时间】` 加进注入前缀表，避免时间戳被当成主人原话写进摘要/记忆 |
 | `da3a28d` | ADR-0009：记录 developer/message 被 DSH 丢弃、上下文改走 agent/pre-step |
 | `a1ee969` | 上下文注入改走 `agent/pre-step`：开机包/时间戳/召回不再写 `developer/message`（会被 DSH 丢弃），模型现在真的能看到 |
@@ -106,8 +107,8 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **work_read 分页与完整输出（2026-12-04）**：`work_read` 支持 `offset` / `totalChars` / `nextOffset` 分页，单条不再截断到 1200 字，`maxChars` 上限 32000；工作会话结束时把本 turn 全部助手输出落到 `state/work-results/<sessionId>-<turn>.txt`，完成通知里附「完整输出（本 turn）：<路径>」。
 - **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
 - **逐 agent 隔离（已实现 2026-12-04）**：`work-sessions.js` 的 `register()` 监听 `agent/created`，对 `onefish-work` 用 `agent.ctx.tools.restrict({ deny })` 摘掉 `mcp__onefish-core__` / `mcp__onefish-bili__` / `mcp__onefish-self-reminder__` 前缀工具和 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`；per-agent try/catch，WeakSet 去重；preset 投影优先、`session.header.agentPreset` 兜底。
-- **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——MCP server 的 instructions 仍会进工作会话的系统提示词，彻底隔离要按 preset 挂 MCP 客户端；MCP 掉线重连后新注册的工具不在本次 deny 名单里，会漏出；重载前已存在的 `onefish-work` 会话不自动隔离（回填待办）。
-- **待办**：回填重载前已存在的 `onefish-work` agent（对 `ctx.agents.list()` 里命中 preset 的 agent 补一次 `restrict`），以及 MCP 重连后对新增工具补 deny。
+- **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——MCP server 的 instructions 仍会进工作会话的系统提示词，彻底隔离要按 preset 挂 MCP 客户端（未做，见 `docs/work-isolation-gaps.md` 的方案 3）。原先的两个漏口（重载前已存活的会话不补摘、MCP 重连后的新工具名不在 deny 快照里）已于 2026-12-05 修掉，见下一条。
+- **补漏（已实现 2026-12-05，待重载验证）**：`register()` 订阅 `tools/change`，并对 `ctx.agents.list()` 里命中 `onefish-work` 的存量 agent 回填一次（堵「加载前已存活」）；每次只把**新增**的工具名交给 `restrict`（差集，不重发全名单），MCP 重连后新注册的名字由下一次工具事件补摘（堵「新工具漏出」）；`sweeping` 挡住 `restrict` 自己触发的同步重入，先记账再 `restrict`、抛错时回滚这一批以便下次事件重试；非 `onefish-work` 会话连工具清单都不读。机制、源码行号、方案对比与未确认项见 `docs/work-isolation-gaps.md`。
 - **模型选择**：工作会话目前用默认模型；按任务选模型时给 `work_start` 加 `model` / `provider`，走 `sessionController.selectModel`。
 
 ## 5. 不要踩的坑
