@@ -1,4 +1,4 @@
-# OneFish 交接说明（2026-12-03）
+# OneFish 交接说明（2026-12-04）
 
 > 给下一个接手的人或模型：先读这一页，再动代码。所有结论都在这台机器上验证过。
 
@@ -16,7 +16,7 @@
 
 ```powershell
 cd C:\Users\lala\.dsh\OneFish\package\onefish-core
-npm test          # 26 个测试文件
+npm test          # 29 个测试文件
 npm run doctor    # 线上体检
 ```
 
@@ -25,6 +25,8 @@ npm run doctor    # 线上体检
 ```text
 package/onefish-core/lib/
   index.js                 # 唯一顶层 DSH 插件：API、MCP、生命周期、子组件清单
+  work-sessions.js         # 工作会话编排（work_* 工具 + 完成通知）
+  context-injector.js      # 开机包/时间戳/召回的 agent/pre-step 注入
   core/domain/             # 纯规则：日切、摘要、配置、manifest、reminder
   core/application/        # 用例：session / memory / idle / scheduler / components
   core/adapters/fs/        # 文件：archive、session-index、reminders、memory-space
@@ -37,9 +39,11 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 - `npm run doctor`：**11 通过 / 0 异常**。
 - `npm test`：**29 个文件全绿**。
-- 记忆：**612 条**（core 10 / active 531 / knowledge 60）；档案 **20 天**。
-- 会话索引：active day `2026-12-03`，20 条 recent 全部 `consolidated`。
-- 日摘要：`2026-11-30`、`2026-12-01`、`2026-12-02` 有；`11-28`、`11-29` 没有（见 §4.2）。
+- 记忆：**624 条**（core 11 / active 541 / knowledge 61）；档案 **21 天**。
+- 会话索引：active day `2026-12-04`，21 条 recent 全部 `consolidated`。
+- 日摘要：`2026-11-30` ~ `2026-12-03` 有；`11-28`、`11-29` 没有（见 §4.2）。
+- 上下文注入：**已线上验证**——12-04 的日会话日志里 1 条开机包、8 条时间戳、5 条召回、2 条工作会话完成通知，都是 `user/message`（source kind `onefish-*`），模型可见。
+- 工作会话：**已实际派工**——`Work · 派工链路验证（只读）` 完成并通知；registry 在 `state/work-sessions.json`。`config.json` 没有显式 `work` 段，跑默认值（enabled / maxActive=2 / waitMaxMs=90000 / notifyOwner=true）。
 - 线上组件：`bili`、`self-reminder` 作为**子组件**装载成功。
 - preset：`onefish-core`（对话/编排）与 `onefish-work`（执行）都已注册。
 - MCP 条目：`onefish-core`、`onefish-bili`、`onefish-self-reminder`（自定义 web-search MCP 已删除）。
@@ -49,7 +53,10 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 | commit | 内容 |
 | --- | --- |
+| `00754b3` | 把 `【当前时间】` 加进注入前缀表，避免时间戳被当成主人原话写进摘要/记忆 |
+| `da3a28d` | ADR-0009：记录 developer/message 被 DSH 丢弃、上下文改走 agent/pre-step |
 | `a1ee969` | 上下文注入改走 `agent/pre-step`：开机包/时间戳/召回不再写 `developer/message`（会被 DSH 丢弃），模型现在真的能看到 |
+| `bf35434` | HANDOFF/README 记录工作会话上线 |
 | `3c2882a` | 工作会话：preset 拆成 `onefish-core` / `onefish-work`，新增 `lib/work-sessions.js` 与 6 个 `work_*` 工具；移除执行类工具；删除 web-search 组件与 MCP 条目 |
 | `18c2f73` | ADR-0008 保留 `read_image` |
 | `b58a582` | 新增 ADR-0008：OneFish 只对话，执行交给工作会话 |
@@ -70,14 +77,14 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 ### 4.1 P1：`isLoopback` 只看 Host 头
 
-- 位置：`package/onefish-core/lib/index.js:431`。
-- 现状：只看 `Host: 127.0.0.1`；若 DSH 监听在非回环地址，伪造 Host 可读接口。写操作另有同源检查（`:440`、`:483`）。
+- 位置：`package/onefish-core/lib/index.js:452`。
+- 现状：只看 `Host: 127.0.0.1`；若 DSH 监听在非回环地址，伪造 Host 可读接口。写操作另有同源检查（`:461`、`:504`）。
 - 建议：同时校验 `req.socket.remoteAddress` 属于回环（`127.0.0.0/8`、`::1`、`::ffff:127.*`）。
 - 验收：fake req 里 socket 远端为 `192.168.x.x` + Host 回环 → 403。
 
 ### 4.2 P2：摘要回填 `11-28` / `11-29`（可选）
 
-- 现状：这两天被旧代码写脏后删掉了摘要，按“只回看最近 3 天”的策略没有自动补；boot pack 会退到规则提炼。
+- 现状：这两天被旧代码写脏后删掉了摘要，按“只回看最近 3 天”的策略没有自动补；boot pack 会退到规则提炼。`12-03` 已在新会话里正常补出摘要，只有这两天还缺。
 - 如果确实要补：临时把 `lib/core/application/session.js` 里 `summaryCutoff` 的 `-3` 放宽到 `-6`，重载插件跑完再改回；不要直接手写 `.summary.md`（`sourceHash` 对不上会被覆盖）。
 - 优先级低：boot pack 只读“昨天”，这两天不会再用到。
 
@@ -89,12 +96,13 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 ### 4.4 P3：其他
 
 - `docs/reviews/*` 里的 `~/.dsh/onefish-core` 是历史评审快照，**不要改**。
-- 子组件清单硬编码在 `lib/index.js:127`：新增组件要同时改清单 + 文档，这是有意的（见 §5）。
+- 子组件清单硬编码在 `lib/index.js:129`：新增组件要同时改清单 + 文档，这是有意的（见 §5）。
 - `components/self-reminder` 的 MCP 进程通过 junction 引用 `package/onefish-core`（`npm ls` 里是 Junction），改 Core 后 MCP 进程要重启才生效。
+- `core/adapters/dsh/session-adapter.js` 的 `injectContext()` 已 deprecated（文本型 developer/message 模型看不到）；只在确实需要写工具更新块时使用，或直接删掉。
 
 ### 4.5 P2：工作会话的后续
 
-- **端到端验证**：preset 改动只影响新 Agent，现在的日会话仍带旧工具集；要新开一个 `onefish-core` 会话（或等新日会话）实测 `work_start → 完成通知 → work_read`。
+- **端到端已验证（2026-12-04）**：从 12-04 的日会话通过 `work_start` 派出了 `Work · 派工链路验证（只读）`，完成通知送达，registry 里 `status=done`；`work_send` / `work_read` / `work_stop` 仍建议各走一遍。
 - **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
 - **逐 agent 隔离**：记忆/频道 MCP 是 profile 全局工具，工作会话也看得到；要做安全收口时在 `agent/created` 里用 `agent.ctx.tools.restrict` 按 preset 收窄。
 - **模型选择**：工作会话目前用默认模型；按任务选模型时给 `work_start` 加 `model` / `provider`，走 `sessionController.selectModel`。
@@ -106,12 +114,12 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 3. **自动补摘要只回看 3 天**：`runPending` 的 `summaryCutoff`，避免每次启动重跑历史模型调用。
 4. **completion 只取 `text` part**：`assistant/message` 里混着 `reasoning`，取错就会把思考过程写进摘要。
 5. **broker 归属**：靠 `agent/inbox/spliced` 的正文匹配，用户自己在界面发的 turn 不能转发给频道；auto 模式 180s 看门狗；同一 `requestId` 只投递一次。
-6. **DSH 事件契约**：`developer/message` 必须落在 open turn/step；`session/event` 回调里 append 要 `queueMicrotask` 延后。
+6. **DSH 事件契约**：`developer/message` 只用于工具声明更新块，且必须落在 open turn/step；纯文本上下文不要走它（见 #11）。`session/event` 回调里 append 要 `queueMicrotask` 延后。
 7. **回收（retire）不等于丢掉**：归档后后台补 `archiveDay` + `consolidateDay`，仅 `autoConsolidate` 时执行。
 8. **不要动**：`components/qq/`（未跟踪、disabled）、`scripts/`（git 忽略）、profile 的 `cordis.patch.yml`（MCP 条目由 setup 脚本维护）。
 9. **工作会话是 Host 模块，不是 component**：`lib/work-sessions.js` 需要 `sessionController` / `agents` / `tools` / `workspaceRegistry`，component 的 scoped handle 拿不到；不要为了“统一组件模型”把它塞进 `components/`。
-10. **work_* 的可见性**：靠 `agentPresets.presetForSession(session) === 'onefish-core'` 判断；preset 改动只影响新会话，现有会话保留旧工具集。
-11. **`developer/message` 不能传文本上下文**：DSH 的 `projectToolUpdates` 只保留工具声明更新，文本型 `developer/message` 在轨迹里可见但不会进入模型请求。开机包/时间戳/召回统一走 `lib/context-injector.js` 的 `agent/pre-step` 注入（ADR-0009）；`session-adapter.injectContext` 已 deprecated。
+10. **work_* 的可见性**：靠 `agentPresets.presetForSession(session) === 'onefish-core'` 判断；preset 改动只影响新会话。12-04 起的新日会话已带 `work_*`，更早的会话仍保留旧工具集。
+11. **`developer/message` 不能传文本上下文**：DSH 的 `projectToolUpdates` 只保留工具声明更新，文本型 `developer/message` 在轨迹里可见但不会进入模型请求。开机包/时间戳/召回统一走 `lib/context-injector.js` 的 `agent/pre-step` 注入（ADR-0009）；`session-adapter.injectContext` 已 deprecated。12-04 的会话日志已确认 1 条 boot / 8 条 time / 5 条 recall / 2 条 work 通知，均为 `user/message`（source kind `onefish-*`）。
 
 ## 6. 验证与排查
 
@@ -143,6 +151,26 @@ console.log(core.idle.status().firedToday, core.reminders.pendingDue({ at: Date.
 "
 ```
 
+核对上下文注入是否真的落盘（会话日志是 zstd）：
+
+```js
+node --input-type=module -e "
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+const file = process.argv[1];
+const text = zlib.zstdDecompressSync(fs.readFileSync(file)).toString('utf8');
+const counts = {};
+for (const line of text.split('\n')) {
+  if (!line) continue;
+  const row = JSON.parse(line);
+  const event = row.event || row;
+  const kind = event?.data?.source?.kind || '';
+  if (kind.startsWith('onefish-')) counts[kind] = (counts[kind] || 0) + 1;
+}
+console.log(counts);
+" "C:\Users\lala\.dsh\sessions\--C-Users-lala-.dsh-OneFish--\session-<id>\session.v4.jsonl.zstd"
+```
+
 > 注意：`http://127.0.0.1:<port>/dsh-onefish-core/api/*` 需要 DSH 的登录态，`curl` 会 401；验证接口用设置页或直接调 Core。
 
 症状 → 入口：
@@ -150,17 +178,17 @@ console.log(core.idle.status().firedToday, core.reminders.pendingDue({ at: Date.
 | 症状 | 先看 |
 | --- | --- |
 | 摘要没生成 | `archive/digests/*.summary.error.md`；`session-index.json` 的 `summaryAt` / `lastError` |
-| 开机包没注入 | 索引 `bootPackStatus`（`injecting` 超过 1 分钟会被恢复）；`plugin.log` 里的“开机包跳过” |
+| 开机包没注入 | 索引 `bootPackStatus`（`pending` 等下一次 pre-step；`injecting` 超过 1 分钟会被恢复）；`plugin.log` 里的上下文注入失败日志 |
 | 组件没起来 | `plugin.log` 的“子组件加载失败/启动失败”；`GET /api/components` 或设置页组件页 |
 | 定时记事不发 | `reminders.json` 的 `retryAt` / `leaseUntil`；`pendingDue().claimable` |
 | 记忆维护报错 | `audit/` 下当天文件；`plugin.log` 的“记忆维护” |
 | 工作会话没建起来 / 没通知 | `plugin.log` 的“工作会话”行；`state/work-sessions.json` 的 `status` / `pendingNotice`；`config.work.enabled` 与 profile 里 `preset-onefish-work` 是否 active |
-| 模型看不到开机包/时间戳/召回 | 先在轨迹里确认对应 user 消息的 `source.kind` 是否为 `onefish-*`；再看 `plugin.log` 的“上下文注入已启用”和 `contextInjector` 失败日志；确认会话 preset 是 `onefish-core` 且是活动日会话 |
+| 模型看不到开机包/时间戳/召回 | 用上面的 zstd 脚本确认日志里 `source.kind` 是否为 `onefish-*`；再看 `plugin.log` 的“上下文注入已启用”和失败日志；确认会话 preset 是 `onefish-core` 且是活动日会话 |
 
 ## 7. 加一个新组件的步骤
 
 1. `components/<id>/lib/index.js` 导出 `MANIFEST`（用 `@onefish/component-sdk` 的 `validateManifest`）和 `create<X>Component()`。
-2. 在 `package/onefish-core/lib/index.js:127` 的子组件清单里登记 `{ id, factory, path }`。
+2. 在 `package/onefish-core/lib/index.js:129` 的子组件清单里登记 `{ id, factory, path }`。
 3. 如果需要 MCP 工具，单独写 `lib/mcp.mjs` 并让 `scripts/setup-dsh.mjs` 往 profile 写 MCP 条目——**不要**加 `dsh.bundle`。
 4. `components/<id>/cordis.patch.yml` 只写“这不是独立 bundle”的注释（照抄 bili）。
 5. 测试：组件自己的 `npm test` + Core 的 `npm test`。
