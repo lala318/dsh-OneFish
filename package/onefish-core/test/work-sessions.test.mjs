@@ -21,6 +21,7 @@ const agents = new Map([
 ]);
 
 let created = 0;
+let longText = '';
 const calls = { create: [], rename: [], prompt: [], cancel: [], archive: [] };
 const sessionController = {
   async create(request) {
@@ -38,7 +39,15 @@ const sessionController = {
       output: { records: [{ event: { type: 'assistant/message', time: Date.now(), data: { message: { content: '工作完成：改了 README' } } } }], truncated: false },
     };
   },
-  async events() {
+  async events(request) {
+    if (request?.address?.sessionId === 'session-work-2' && longText) {
+      return {
+        records: [
+          { event: { type: 'user/message', time: 1, data: { content: '把长汇报完整读出来' } } },
+          { event: { type: 'assistant/message', time: 2, data: { message: { content: longText } } } },
+        ],
+      };
+    }
     return {
       records: [
         { event: { type: 'user/message', time: 1, data: { content: '把 README 里的错别字改掉' } } },
@@ -109,6 +118,23 @@ function readState() {
   return JSON.parse(fs.readFileSync(service.stateFile, 'utf8'));
 }
 
+/** 拆开 work_read 的分页页脚；body 是原样正文，不含页脚。 */
+function parseReadPage(text) {
+  const marker = '\n\n[work_read 分页]\n';
+  let body = '';
+  let footer = text;
+  const index = text.lastIndexOf(marker);
+  if (index >= 0) {
+    body = text.slice(0, index);
+    footer = text.slice(index + 2);
+  } else if (!text.startsWith('[work_read 分页]\n')) {
+    assert.fail(`work_read 输出缺少分页页脚：${text.slice(-120)}`);
+  }
+  const found = /^\[work_read 分页\]\ntotalChars: (\d+)\nnextOffset: (null|\d+)\s*$/.exec(footer);
+  assert.ok(found, `分页页脚格式不对：${footer}`);
+  return { body, totalChars: Number(found[1]), nextOffset: found[2] === 'null' ? null : Number(found[2]) };
+}
+
 try {
   service.register();
   assert.equal(registered.length, 6, '应注册 6 个工作会话工具');
@@ -161,6 +187,44 @@ try {
   const read = await definitions.get('work_read').execute({ sessionId: 'session-work-1' }, exec('owner-1', 'call-4'));
   assert.match(read, /\[助手\] 已改完/);
   assert.doesNotMatch(read, /不该被读出来/);
+
+  // work_read：offset 分页读全量，长消息不再截到 1200
+  longText = `长汇报正文开头。${'中'.repeat(1300)}长汇报正文结尾。`;
+  const expectedFull = `[用户] 把长汇报完整读出来\n\n[助手] ${longText}`;
+  const firstPage = parseReadPage(await definitions.get('work_read').execute(
+    { sessionId: 'session-work-2', maxChars: 700, limit: 40, offset: 0 },
+    exec('owner-1', 'call-10'),
+  ));
+  assert.equal(firstPage.totalChars, expectedFull.length, 'totalChars 应是完整正文长度');
+  assert.equal(firstPage.nextOffset, 700);
+  assert.equal(firstPage.body, expectedFull.slice(0, 700));
+
+  const secondPage = parseReadPage(await definitions.get('work_read').execute(
+    { sessionId: 'session-work-2', maxChars: 700, limit: 40, offset: firstPage.nextOffset },
+    exec('owner-1', 'call-11'),
+  ));
+  assert.equal(secondPage.totalChars, expectedFull.length);
+  assert.equal(secondPage.nextOffset, null, '读到底时 nextOffset 应为 null');
+  assert.equal(firstPage.body + secondPage.body, expectedFull, '两页拼起来应等于完整正文');
+
+  // 长消息一次读完：默认 maxChars 4000，超过 1200 也不截断
+  const whole = parseReadPage(await definitions.get('work_read').execute(
+    { sessionId: 'session-work-2' },
+    exec('owner-1', 'call-12'),
+  ));
+  assert.ok(whole.body.length > 1200, '长消息不应被 clip 到 1200');
+  assert.equal(whole.body, expectedFull);
+  assert.equal(whole.totalChars, expectedFull.length);
+  assert.equal(whole.nextOffset, null);
+
+  // offset 超出末尾：空正文，但 totalChars 正常
+  const beyond = parseReadPage(await definitions.get('work_read').execute(
+    { sessionId: 'session-work-2', offset: 999999 },
+    exec('owner-1', 'call-13'),
+  ));
+  assert.equal(beyond.body, '');
+  assert.equal(beyond.totalChars, expectedFull.length);
+  assert.equal(beyond.nextOffset, null);
 
   // work_status：带 wait 时拿到最新输出
   const status = await definitions.get('work_status').execute(
@@ -219,6 +283,52 @@ try {
   assert.deepEqual(calls.cancel.at(-1), { sessionId: offlineId });
   assert.deepEqual(calls.archive.at(-1), offlineId);
   assert.equal(readState().items.find((item) => item.id === offlineId).status, 'stopped');
+
+  // 同一个 turn 连发两条助手消息：落盘应包含两段且顺序正确
+  const firstPart = `第一段汇报开头。${'甲'.repeat(700)}第一段结尾。`;
+  const secondPart = `第二段汇报开头。${'乙'.repeat(700)}第二段结尾标记。`;
+  await service.handleEvent(
+    { id: 'session-work-2' },
+    { type: 'assistant/message', data: { message: { content: firstPart } } },
+  );
+  await service.handleEvent(
+    { id: 'session-work-2' },
+    { type: 'assistant/message', data: { message: { content: secondPart } } },
+  );
+  await service.handleEvent(
+    { id: 'session-work-2' },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  );
+  const resultFile = path.join(stateDir, 'work-results', 'session-work-2-1.txt');
+  assert.ok(fs.existsSync(resultFile), 'finalize 后应生成 work-results 文件');
+  const savedTurn1 = fs.readFileSync(resultFile, 'utf8');
+  assert.equal(savedTurn1, `${firstPart}\n\n${secondPart}`, '落盘应包含同一 turn 的两段且顺序正确');
+  assert.ok(savedTurn1.indexOf('第一段汇报开头') < savedTurn1.indexOf('第二段汇报开头'));
+  const finalNotice = followups.at(-1).content[0].text;
+  assert.match(finalNotice, /【工作会话完成】/);
+  assert.ok(finalNotice.includes(`完整输出（本 turn）：${resultFile}`), '通知里应含「完整输出（本 turn）：」绝对路径');
+  assert.ok(finalNotice.includes('第一段汇报开头'));
+  assert.ok(!finalNotice.includes('第二段结尾标记'), '通知正文仍按 resultMaxChars 截断');
+  assert.equal(readState().items.find((item) => item.id === 'session-work-2').status, 'done');
+
+  // 下一个 turn：work_send 唤醒后再完成，落盘只含本 turn，不带上一 turn 残留
+  await definitions.get('work_send').execute(
+    { sessionId: 'session-work-2', message: '继续做下一段' },
+    exec('owner-1', 'call-14'),
+  );
+  await service.handleEvent(
+    { id: 'session-work-2' },
+    { type: 'assistant/message', data: { message: { content: '第二回合的输出。' } } },
+  );
+  await service.handleEvent(
+    { id: 'session-work-2' },
+    { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+  );
+  const turn2File = path.join(stateDir, 'work-results', 'session-work-2-2.txt');
+  const savedTurn2 = fs.readFileSync(turn2File, 'utf8');
+  assert.equal(savedTurn2, '第二回合的输出。');
+  assert.ok(!savedTurn2.includes('第一段汇报开头'), '下个 turn 的落盘不应带上一个 turn');
+  assert.equal(readState().items.find((item) => item.id === 'session-work-2').status, 'done');
 
   console.log('✅ 工作会话编排测试通过');
 } finally {
