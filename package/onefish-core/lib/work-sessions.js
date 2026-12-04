@@ -18,6 +18,7 @@ import { contentText } from './core/domain/consolidation.js';
 import { usableMessages } from './core/domain/day-messages.js';
 
 const STATE_FILE = 'work-sessions.json';
+const RESULT_DIR = 'work-results';
 const MAX_ITEMS = 60;
 const MAX_TASK_CHARS = 8000;
 const MAX_MESSAGE_CHARS = 8000;
@@ -72,7 +73,8 @@ export function createWorkSessionTools({
 } = {}) {
   const work = core?.config?.work || {};
   const workflowEnabled = work.enabled !== false;
-  const file = path.join(core?.paths?.stateDir || process.cwd(), STATE_FILE);
+  const stateDir = core?.paths?.stateDir || process.cwd();
+  const file = path.join(stateDir, STATE_FILE);
   const agents = () => {
     try { return ctx?.get?.('agents') ?? ctx?.agents ?? null; } catch { return null; }
   };
@@ -85,7 +87,7 @@ export function createWorkSessionTools({
 
   let queue = Promise.resolve();
   let trackedCache = null;
-  const lastTexts = new Map();
+  const lastTexts = new Map(); // sessionId → 本 turn 按顺序到达的助手正文（string[]）
   const notifying = new Set();
 
   // ── 状态文件 ──────────────────────────────────────────────────
@@ -259,7 +261,7 @@ export function createWorkSessionTools({
     ].filter(Boolean).join(' | ');
   }
 
-  function buildNotice(item, status, text) {
+  function buildNotice(item, status, text, resultPath = '') {
     return [
       `【工作会话完成】${item.title || item.id}`,
       `会话：${item.id}`,
@@ -268,7 +270,21 @@ export function createWorkSessionTools({
       clip(text, Number(work.resultMaxChars) || 1200) || '（没有可读的助手输出）',
       '',
       '需要细节可以用 work_read 查看；需要继续就 work_send。',
-    ].join('\n');
+      resultPath ? `完整输出（本 turn）：${resultPath}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  /** 把这个 turn 完整的最后助手输出落盘；失败只记日志，不影响通知。 */
+  function persistResult(sessionId, turn, text) {
+    const target = path.join(stateDir, RESULT_DIR, `${sessionId}-${turn || 0}.txt`);
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, text, 'utf8');
+      return target;
+    } catch (error) {
+      logger(`工作会话完整输出落盘失败 ${sessionId}：${error?.message ?? error}`);
+      return '';
+    }
   }
 
   function deliver(ownerSessionId, text) {
@@ -297,8 +313,10 @@ export function createWorkSessionTools({
       const reason = event?.data?.reason;
       const kind = typeof reason === 'string' ? reason : String(reason?.kind || '');
       const status = kind === 'completed' ? 'done' : kind === 'aborted' ? 'stopped' : 'failed';
-      let text = lastTexts.get(sessionId) || '';
+      const collected = lastTexts.get(sessionId) || [];
+      let text = collected.join('\n\n');
       if (!text) text = await latestAssistant(sessionId);
+      const hasOutput = Boolean(text);
       if (!text) text = '（没有可读的助手输出）';
 
       const updated = await mutate((state) => {
@@ -311,10 +329,15 @@ export function createWorkSessionTools({
         item.lastAssistant = clip(text, Number(work.resultMaxChars) || 1200);
         return { ...item };
       });
-      if (!updated) return;
+      if (!updated) {
+        if (lastTexts.get(sessionId) === collected) lastTexts.delete(sessionId);
+        return;
+      }
 
-      const notice = buildNotice(updated, status, text);
+      const resultPath = hasOutput ? persistResult(sessionId, turn, text) : '';
+      const notice = buildNotice(updated, status, text, resultPath);
       const delivered = deliver(updated.ownerSessionId, notice);
+      if (lastTexts.get(sessionId) === collected) lastTexts.delete(sessionId);
       await mutate((state) => {
         const item = state.items.find((row) => row.id === sessionId);
         if (!item) return;
@@ -335,7 +358,10 @@ export function createWorkSessionTools({
     const type = String(ev?.type || '');
     if (type === 'assistant/message') {
       const text = messageText(ev);
-      if (text) lastTexts.set(sessionId, text);
+      if (text) {
+        // 每次写回新数组：finalize 在 await 期间收到的新段落不会跟着旧数组被清掉
+        lastTexts.set(sessionId, [...(lastTexts.get(sessionId) || []), text]);
+      }
       return;
     }
     if (type === 'turn/end') {
@@ -603,19 +629,21 @@ export function createWorkSessionTools({
     ),
     tool(
       'work_read',
-      '读工作会话最近的正文消息（过滤注入内容和工具噪声，有上限）。只能读自己派出的会话。',
+      '分页读工作会话的正文消息（过滤注入内容和工具噪声）。单次最多 maxChars 字，末尾给出 totalChars 和 nextOffset；下一次用 nextOffset 继续，nextOffset 为 null 表示已读到末尾。只能读自己派出的会话。',
       {
         sessionId: { type: 'string', description: '工作会话 id' },
-        limit: { type: 'number', description: '最多几条，默认 6，最大 20' },
-        maxChars: { type: 'number', description: '总字数上限，默认 4000，最大 8000' },
+        limit: { type: 'number', description: '读最近几条消息，默认 6，最大 40；分页时各页保持一致' },
+        maxChars: { type: 'number', description: '本次返回正文的字数上限，默认 4000，最大 32000' },
+        offset: { type: 'number', description: '字符偏移，默认 0；从上次返回的 nextOffset 接着读' },
       },
       ['sessionId'],
       async (args, exec) => {
         const owner = callerSession(exec);
         const sessionId = String(args.sessionId || '').trim();
         ownedItem(readState(), sessionId, owner);
-        const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
-        const maxChars = Math.max(500, Math.min(8000, Number(args.maxChars) || 4000));
+        const limit = Math.max(1, Math.min(40, Number(args.limit) || 6));
+        const maxChars = Math.max(500, Math.min(32000, Number(args.maxChars) || 4000));
+        const offset = Math.max(0, Math.trunc(Number(args.offset) || 0));
         const sc = controller();
         if (!sc || typeof sc.events !== 'function') throw new Error('DSH 会话历史不可用');
         const page = await sc.events({
@@ -624,10 +652,18 @@ export function createWorkSessionTools({
         }, abortFor(exec.signal, 20000));
         const rows = parseMessages(page?.records).slice(-limit);
         if (!rows.length) return '（没有可读的正文；可能还在运行）';
-        const lines = rows.map((row) => `[${row.role}] ${clip(row.text, 1200)}`);
-        let out = lines.join('\n\n');
-        if (out.length > maxChars) out = `${out.slice(0, maxChars - 1)}…`;
-        return out;
+        const full = rows.map((row) => `[${row.role}] ${row.text}`).join('\n\n');
+        const totalChars = full.length;
+        const start = Math.min(offset, totalChars);
+        const end = Math.min(totalChars, start + maxChars);
+        const nextOffset = end < totalChars ? end : null;
+        const footer = [
+          '[work_read 分页]',
+          `totalChars: ${totalChars}`,
+          `nextOffset: ${nextOffset === null ? 'null' : nextOffset}`,
+        ].join('\n');
+        const body = full.slice(start, end);
+        return body ? `${body}\n\n${footer}` : footer;
       },
     ),
     tool(
