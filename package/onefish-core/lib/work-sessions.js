@@ -6,7 +6,8 @@
  *   - 注册 work_* / session_list 工具（只对 onefish-core preset 可见）；
  *   - 创建、驱动、读取、停止工作会话；
  *   - 记录归属，防止 OneFish 操作别人创建的会话；
- *   - 监听工作会话的 turn/end，把结果摘要 followup 回创建者。
+ *   - 监听工作会话的 turn/end，把结果摘要 followup 回创建者；
+ *   - 把 MCP 工具从工作会话里摘掉（插件加载回填 + tools/change 增量补摘）。
  *
  * 不放进 core/domain 或 application：这里需要 DSH 的 sessionController / agents /
  * tools，属于宿主半边；也不做成 component —— component 的 scoped handle 碰不到这些服务。
@@ -92,7 +93,8 @@ export function createWorkSessionTools({
   const WORK_PRESET = String(work.preset || 'onefish-work');
   const MCP_TOOL_PREFIXES = ['mcp__onefish-core__', 'mcp__onefish-bili__', 'mcp__onefish-self-reminder__'];
   const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
-  const isolatedAgents = new WeakSet();
+  const deniedByAgent = new WeakMap(); // agent → Set<已经提交给 restrict 的工具名>
+  let sweeping = false; // restrict 会同步发 tools/change，扫活 agent 时用它挡重入
 
   // ── 状态文件 ──────────────────────────────────────────────────
   function emptyState() {
@@ -747,12 +749,15 @@ export function createWorkSessionTools({
 
   /**
    * 只作用于传入 agent 的 scope：把三组 MCP 工具和通用资源工具从工作会话里摘掉。
+   *
+   * 只把「这次新增」的名字交给 restrict（restriction 是追加语义，重发全名单只会留重复条目）；
+   * 先记账再 restrict —— restrict 会同步发 tools/change，重入时算出的待摘名单已经为空。
+   * restrict 抛错（名单里的名字刚好被注销）时回滚这一批，等下一次事件重试。
    * 调用方负责兜异常：agent/created 是 serial 事件，抛错会拖垮建会话。
    */
   function isolateWorkAgent(agent) {
     const tools = agent?.ctx?.tools;
     if (!tools || typeof tools.restrict !== 'function') return false;
-    if (isolatedAgents.has(agent)) return false;
     const preset = presetIdOf(agent);
     if (!preset) {
       logger(`工作会话 MCP 隔离跳过：无法确定 preset（${agent?.id || '未知会话'}）`);
@@ -760,14 +765,58 @@ export function createWorkSessionTools({
     }
     if (preset !== WORK_PRESET) return false;
     const deny = mcpToolDenyList(tools);
-    if (!deny.length) {
-      logger(`工作会话 MCP 隔离跳过：没有可匹配的 MCP 工具（${agent?.id || '未知会话'}）`);
-      return false;
+    if (!deny.length) return false;
+    const denied = deniedByAgent.get(agent);
+    const pending = denied ? deny.filter((name) => !denied.has(name)) : deny;
+    if (!pending.length) return false;
+    const next = new Set(denied || []);
+    for (const name of pending) next.add(name);
+    deniedByAgent.set(agent, next);
+    try {
+      tools.restrict({ deny: pending });
+    } catch (error) {
+      // 不回滚会把这个 agent 永久记成「已摘」，之后就再也不会重试。
+      for (const name of pending) next.delete(name);
+      if (!next.size) deniedByAgent.delete(agent);
+      throw error;
     }
-    tools.restrict({ deny });
-    isolatedAgents.add(agent);
-    logger(`工作会话 MCP 工具已隔离：${agent?.id || '未知会话'}（${deny.length} 个）`);
+    logger(`工作会话 MCP 工具已隔离：${agent?.id || '未知会话'}（本次 ${pending.length} 个，累计 ${next.size} 个）`);
     return true;
+  }
+
+  /**
+   * 扫一遍存活 agent，只补摘 onefish-work 的；单个 agent 的异常只记日志。
+   *
+   * 两个入口共用：插件加载时的回填（等不到 agent/created 的存量会话）和
+   * tools/change（MCP 重连后新注册的工具名、以及建会话时 MCP 还没起来的情况）。
+   */
+  function sweepLiveAgents(reason) {
+    if (sweeping) return 0;
+    const registry = agents();
+    if (!registry || typeof registry.list !== 'function') return 0;
+    let live = [];
+    try {
+      live = registry.list();
+    } catch (error) {
+      logger(`读取存活会话失败：${error?.message ?? error}`);
+      return 0;
+    }
+    if (!Array.isArray(live) || !live.length) return 0;
+    sweeping = true;
+    let isolated = 0;
+    try {
+      for (const agent of live) {
+        try {
+          if (isolateWorkAgent(agent)) isolated += 1;
+        } catch (error) {
+          logger(`工作会话 MCP 隔离失败：${error?.message ?? error}`);
+        }
+      }
+    } finally {
+      sweeping = false;
+    }
+    if (isolated) logger(`工作会话 MCP 工具补摘：${isolated} 个会话（${reason}）`);
+    return isolated;
   }
 
   function visibleFor(agent) {
@@ -784,6 +833,7 @@ export function createWorkSessionTools({
   function register() {
     const tools = ctx?.tools;
     let offAgentCreated = null;
+    let offToolsChange = null;
     if (typeof ctx?.on === 'function') {
       try {
         offAgentCreated = ctx.on('agent/created', ({ agent } = {}) => {
@@ -796,10 +846,33 @@ export function createWorkSessionTools({
       } catch (error) {
         logger(`工作会话 MCP 隔离监听注册失败：${error?.message ?? error}`);
       }
+      // 工具注册/注销/限制变化：MCP 重连后新出现的名字、以及建会话时 MCP 还没起来的情况都靠这里补。
+      try {
+        offToolsChange = ctx.on('tools/change', () => {
+          try {
+            sweepLiveAgents('工具变更');
+          } catch (error) {
+            logger(`工作会话 MCP 隔离失败：${error?.message ?? error}`);
+          }
+        });
+      } catch (error) {
+        logger(`工作会话 MCP 工具变更监听注册失败：${error?.message ?? error}`);
+      }
     }
+    // 插件加载前就活着的 onefish-work 会话不会再收到 agent/created，这里回填一次。
+    // 订阅先于回填：回填期间新建的会话仍会走 agent/created，不会漏。
+    try {
+      sweepLiveAgents('插件加载');
+    } catch (error) {
+      logger(`工作会话 MCP 隔离失败：${error?.message ?? error}`);
+    }
+    const disposeListeners = () => {
+      try { offAgentCreated?.(); } catch {}
+      try { offToolsChange?.(); } catch {}
+    };
     if (!tools || typeof tools.register !== 'function') {
       logger('工作会话工具未注册：ctx.tools 不可用');
-      return () => { try { offAgentCreated?.(); } catch {} };
+      return disposeListeners;
     }
     const disposers = definitions.map((definition) => tools.register(definition, {
       when: ({ agent }) => visibleFor(agent),
@@ -809,7 +882,7 @@ export function createWorkSessionTools({
       for (const dispose of disposers) {
         try { dispose?.(); } catch {}
       }
-      try { offAgentCreated?.(); } catch {}
+      disposeListeners();
     };
   }
 

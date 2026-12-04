@@ -131,14 +131,17 @@ function readState() {
 }
 
 /** 假 agent：session.preset 模拟投影，session.header.agentPreset 模拟 header 兜底。 */
-function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = preset } = {}) {
+function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = preset, onRestrict = null } = {}) {
   const calls = [];
+  const shouldThrow = () => (typeof throwOnRestrict === 'function' ? throwOnRestrict() : throwOnRestrict);
   const tools = {
     calls,
+    names,
     definitions: () => names.map((name) => ({ name })),
     restrict(filter) {
       calls.push(filter);
-      if (throwOnRestrict) throw new Error('restrict boom');
+      onRestrict?.(filter);
+      if (shouldThrow()) throw new Error('restrict boom');
       return () => {};
     },
   };
@@ -146,6 +149,40 @@ function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = 
   return {
     agent: { id, session: { ...(preset ? { preset } : {}), header }, ctx: { tools } },
     tools,
+  };
+}
+
+/** 独立 harness：自己的 ctx / 监听表 / 存活 agent 列表，用来单测隔离的时序，不干扰主流程。 */
+function createIsolationHarness({ live = [] } = {}) {
+  const handlers = new Map();
+  const liveAgents = [...live];
+  const harnessLogs = [];
+  const harnessCtx = {
+    tools: { register: () => () => {} },
+    on(event, handler) {
+      handlers.set(event, handler);
+      return () => { if (handlers.get(event) === handler) handlers.delete(event); };
+    },
+    get(name) {
+      if (name === 'agents') return { list: () => liveAgents, get: () => null };
+      if (name === 'agentPresets') return agentPresets;
+      return undefined;
+    },
+  };
+  const svc = createWorkSessionTools({
+    core,
+    ctx: harnessCtx,
+    sessionController,
+    workspaceRegistry,
+    logger: (line) => harnessLogs.push(String(line)),
+  });
+  return {
+    handlers,
+    liveAgents,
+    logs: harnessLogs,
+    register: () => svc.register(),
+    agentCreated: (agent) => handlers.get('agent/created')({ agent }),
+    toolsChange: () => handlers.get('tools/change')(),
   };
 }
 
@@ -426,6 +463,133 @@ try {
   assert.equal((titledItem.title.match(/Work\s*·/gi) || []).length, 1, '最终标题只能有一个 Work 前缀');
   assert.match(titledRun, /标题：Work · 测试标题/);
   assert.doesNotMatch(titledRun, /Work · Work/);
+
+  // ── 隔离补漏：插件加载回填 + tools/change 增量补摘 ──────────────────────
+  // 这一段用独立 harness（自己的 ctx / 监听表 / 存活 agent 列表），不影响上面的主流程。
+
+  // 1) 插件加载时回填：存量 work agent 被摘，core agent 一根手指不碰
+  {
+    const liveWork = makeAgent('live-work-1', 'onefish-work', [...toolNames]);
+    const liveCore = makeAgent('live-core-1', 'onefish-core', [...toolNames]);
+    const h = createIsolationHarness({ live: [liveWork.agent, liveCore.agent] });
+    const dispose = h.register();
+    assert.equal(liveWork.tools.calls.length, 1, '加载回填应摘存量 work agent');
+    assert.deepEqual([...liveWork.tools.calls[0].deny].sort(), expectedDeny, '回填名单应与 agent/created 一致');
+    assert.equal(liveCore.tools.calls.length, 0, '加载回填不许碰 core agent');
+    dispose();
+  }
+
+  // 2) tools/change 后 MCP 多出一个新工具名：只把新名字交给 restrict
+  {
+    const work = makeAgent('live-work-2', 'onefish-work', [...toolNames]);
+    const h = createIsolationHarness({ live: [work.agent] });
+    const dispose = h.register();
+    assert.equal(work.tools.calls.length, 1);
+    work.tools.names.push('mcp__onefish-core__memory_add');
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 2, '新 MCP 工具应触发第二次 restrict');
+    assert.deepEqual(work.tools.calls[1].deny, ['mcp__onefish-core__memory_add'], '第二条只含新名字，不重发全名单');
+    dispose();
+  }
+
+  // 3) tools/change 只是非 MCP 工具变化：不产生任何新的 restrict
+  {
+    const work = makeAgent('live-work-3', 'onefish-work', ['read', 'pwsh']);
+    const core = makeAgent('live-core-3', 'onefish-core', ['read']);
+    let coreDefinitions = 0;
+    core.tools.definitions = () => { coreDefinitions += 1; return [{ name: 'read' }]; };
+    const h = createIsolationHarness({ live: [work.agent, core.agent] });
+    const dispose = h.register();
+    assert.equal(work.tools.calls.length, 0, '没有 MCP 工具时不应 restrict');
+    work.tools.names.push('write');
+    core.tools.names.push('edit');
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 0, '非 MCP 工具变更不应产生 restrict');
+    assert.equal(core.tools.calls.length, 0, 'core agent 永远不碰');
+    assert.equal(coreDefinitions, 0, 'core agent 连工具清单都不该读');
+    dispose();
+  }
+
+  // 4) 同步重入：restrict 内部同步发 tools/change（Cordis 的真实行为），不许递归、不许顺带扫别的 agent
+  {
+    const workB = makeAgent('live-work-4b', 'onefish-work', [...toolNames]);
+    const box = { fire: () => {}, bCallsDuringA: -1 };
+    let reentered = 0;
+    const workA = makeAgent('live-work-4a', 'onefish-work', [...toolNames], {
+      onRestrict: () => {
+        reentered += 1;
+        box.fire();
+        box.bCallsDuringA = workB.tools.calls.length;
+      },
+    });
+    const h = createIsolationHarness({ live: [workA.agent, workB.agent] });
+    box.fire = () => h.toolsChange();
+    const dispose = h.register();
+    assert.equal(reentered, 1, 'restrict 期间应同步重入一次 tools/change');
+    assert.equal(workA.tools.calls.length, 1, '重入不许递归，A 只 restrict 一次');
+    assert.equal(box.bCallsDuringA, 0, '重入必须被 sweeping 挡掉，不许在 A 的 restrict 里顺带摘 B');
+    assert.equal(workB.tools.calls.length, 1, '外层扫到 B 时正常摘一次');
+    h.toolsChange();
+    assert.equal(workA.tools.calls.length, 1, '重入后待摘名单为空，再触发也不重复');
+    assert.equal(workB.tools.calls.length, 1);
+    dispose();
+  }
+
+  // 5) 名单为空（MCP 没起来）时建 agent：不 restrict、不记账；工具出现后补摘（堵 2a）
+  {
+    const work = makeAgent('live-work-5', 'onefish-work', ['read']);
+    const h = createIsolationHarness({ live: [work.agent] }); // 会话已在存活列表，但 MCP 一个工具都没注册
+    const dispose = h.register();
+    h.agentCreated(work.agent);
+    assert.equal(work.tools.calls.length, 0, '名单为空时不许 restrict');
+    work.tools.names.push('write');
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 0, '非 MCP 工具出现也不摘');
+    work.tools.names.push('mcp__onefish-bili__bili_status');
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 1, 'MCP 工具出现后应补摘');
+    assert.deepEqual(work.tools.calls[0].deny, ['mcp__onefish-bili__bili_status'], '只摘新出现的那一个');
+    dispose();
+  }
+
+  // 6) restrict 抛 unknown-name：不冒泡、记账回滚、后续 tools/change 还能重试
+  {
+    let failing = true;
+    const work = makeAgent('live-work-6', 'onefish-work', [...toolNames], { throwOnRestrict: () => failing });
+    const h = createIsolationHarness({ live: [work.agent] });
+    assert.doesNotThrow(() => h.register(), '回填里的 restrict 抛错不许冒泡');
+    assert.equal(work.tools.calls.length, 1);
+    assert.ok(h.logs.some((line) => line.includes('隔离失败')), 'restrict 抛错应记日志');
+    assert.doesNotThrow(() => h.toolsChange(), 'tools/change 里的 restrict 抛错不许冒泡');
+    assert.equal(work.tools.calls.length, 2, '回滚后应重试');
+    assert.deepEqual([...work.tools.calls[1].deny].sort(), expectedDeny, '重试应是完整名单 —— 说明上次没记账');
+    failing = false;
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 3, '恢复后成功摘一次');
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 3, '成功后已记账，不再重复 restrict');
+  }
+
+  // 7) 同一个 agent 连续三次 tools/change：只产生一次 restrict
+  {
+    const work = makeAgent('live-work-7', 'onefish-work', [...toolNames]);
+    const h = createIsolationHarness({ live: [work.agent] });
+    const dispose = h.register();
+    h.toolsChange();
+    h.toolsChange();
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 1, '连续三次 tools/change 只 restrict 一次');
+    dispose();
+  }
+
+  // 8) register() 返回的 disposer 必须把两个监听都解掉
+  {
+    const h = createIsolationHarness({ live: [] });
+    const dispose = h.register();
+    assert.deepEqual([...h.handlers.keys()].sort(), ['agent/created', 'tools/change'], '两个监听都要注册');
+    dispose();
+    assert.equal(h.handlers.size, 0, 'disposer 应解掉 agent/created 与 tools/change');
+  }
 
   console.log('✅ 工作会话编排测试通过');
 } finally {
