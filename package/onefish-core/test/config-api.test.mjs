@@ -53,11 +53,16 @@ function createCtx() {
   };
 }
 
-function fakeReq({ method = 'GET', url = API, body, headers = {} } = {}) {
+/**
+ * remoteAddress 默认是回环（跟真实本机请求一致）；传 `null` 表示没有 socket，
+ * 用来验证「fake req / 缺 socket 按非回环拒绝」。
+ */
+function fakeReq({ method = 'GET', url = API, body, headers = {}, remoteAddress = '127.0.0.1' } = {}) {
   const req = new EventEmitter();
   req.method = method;
   req.url = url;
   req.headers = { host: '127.0.0.1:12345', 'content-type': 'application/json', ...headers };
+  if (remoteAddress !== null) req.socket = { remoteAddress };
   req.destroy = () => {};
   setImmediate(() => {
     if (body !== undefined) req.emit('data', Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)));
@@ -308,6 +313,27 @@ try {
 
   await test('非回环 Host 直接 403', async () => {
     const res = await call(api, { url: `${API}/config`, headers: { host: 'evil.example.com' } });
+    assert.equal(res.statusCode, 403);
+  });
+
+  await test('非回环 remoteAddress 即使 Host 伪造为回环也 403', async () => {
+    const res = await call(api, { url: `${API}/config`, remoteAddress: '192.168.1.5' });
+    assert.equal(res.statusCode, 403);
+  });
+
+  await test('回环 remoteAddress + 回环 Host 正常通过', async () => {
+    const res = await call(api, { url: `${API}/config`, remoteAddress: '127.0.0.1' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json.ok, true);
+  });
+
+  await test('IPv4-mapped 回环地址 ::ffff:127.0.0.1 通过', async () => {
+    const res = await call(api, { url: `${API}/config`, remoteAddress: '::ffff:127.0.0.1' });
+    assert.equal(res.statusCode, 200);
+  });
+
+  await test('没有 socket 的 fake req 按非回环 403，且不抛异常', async () => {
+    const res = await call(api, { url: `${API}/config`, remoteAddress: null });
     assert.equal(res.statusCode, 403);
   });
 

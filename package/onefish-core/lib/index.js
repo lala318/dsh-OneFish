@@ -450,6 +450,26 @@ export async function apply(ctx) {
   }
 
   function isLoopback(req) {
+    // ① socket 远端地址必须是回环：127.0.0.0/8（含 ::ffff:127.*）或 ::1。
+    //    缺失 / 非法值 / 没有 socket 的 fake req 一律按非回环处理。
+    const remote = typeof req?.socket?.remoteAddress === 'string'
+      ? req.socket.remoteAddress.trim().toLowerCase().split('%')[0]
+      : '';
+    if (!remote) return false;
+    if (remote !== '::1') {
+      const mapped = remote.startsWith('::ffff:') ? remote.slice('::ffff:'.length) : remote;
+      if (mapped.includes(':')) {
+        // ::ffff:7f00:1 —— IPv4-mapped 的十六进制写法，首段 7f00~7fff 即 127.*
+        const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+        if (!hex || (Number.parseInt(hex[1], 16) & 0xff00) !== 0x7f00) return false;
+      } else {
+        const parts = mapped.split('.');
+        if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part))) return false;
+        const octets = parts.map((part) => Number.parseInt(part, 10));
+        if (octets.some((octet) => octet > 255) || octets[0] !== 127) return false;
+      }
+    }
+    // ② Host 头仍必须是回环形态（防 DNS rebinding / 非浏览器伪造）。
     const host = String(req.headers?.host ?? '').trim().toLowerCase();
     if (!host) return false;
     const name = host.startsWith('[')
