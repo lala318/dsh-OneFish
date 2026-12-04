@@ -89,6 +89,10 @@ export function createWorkSessionTools({
   let trackedCache = null;
   const lastTexts = new Map(); // sessionId → 本 turn 按顺序到达的助手正文（string[]）
   const notifying = new Set();
+  const WORK_PRESET = String(work.preset || 'onefish-work');
+  const MCP_TOOL_PREFIXES = ['mcp__onefish-core__', 'mcp__onefish-bili__', 'mcp__onefish-self-reminder__'];
+  const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
+  const isolatedAgents = new WeakSet();
 
   // ── 状态文件 ──────────────────────────────────────────────────
   function emptyState() {
@@ -454,7 +458,9 @@ export function createWorkSessionTools({
 
         const cwd = resolveCwd(args.cwd);
         fs.mkdirSync(cwd, { recursive: true });
-        const title = `Work · ${oneLine(args.title || deriveTitle(task), 40)}`;
+        // 剥离调用方可能自带的 Work · 前缀，再统一加一个，保证标题只有一个前缀
+        const rawTitle = oneLine(args.title || deriveTitle(task), 40);
+        const title = `Work · ${rawTitle.replace(/^(?:Work\s*·\s*)+/i, '').trim() || '未命名任务'}`;
 
         const reservationId = `pending-${randomUUID()}`;
         await mutate((state) => {
@@ -706,6 +712,64 @@ export function createWorkSessionTools({
     ),
   ];
 
+  /** preset 投影优先、session header 兜底；都拿不到返回 null。 */
+  function presetIdOf(agent) {
+    try {
+      const presets = agentPresets();
+      const projected = presets && typeof presets.presetForSession === 'function'
+        ? presets.presetForSession(agent?.session)
+        : null;
+      if (typeof projected === 'string' && projected) return projected;
+    } catch (error) {
+      logger(`读取工作会话 preset 失败：${error?.message ?? error}`);
+    }
+    const header = agent?.session?.header?.agentPreset;
+    return typeof header === 'string' && header ? header : null;
+  }
+
+  /** 从公开的全局工具视图里挑出要摘的 MCP 工具（definitions 是 dsh-tools 的 public 方法）。 */
+  function mcpToolDenyList(tools) {
+    let definitions = [];
+    try {
+      definitions = typeof tools?.definitions === 'function' ? tools.definitions() : [];
+    } catch (error) {
+      logger(`读取全局工具清单失败：${error?.message ?? error}`);
+      return [];
+    }
+    const deny = new Set();
+    for (const definition of Array.isArray(definitions) ? definitions : []) {
+      const name = String(definition?.name || '');
+      if (!name) continue;
+      if (MCP_RESOURCE_TOOLS.has(name) || MCP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) deny.add(name);
+    }
+    return [...deny];
+  }
+
+  /**
+   * 只作用于传入 agent 的 scope：把三组 MCP 工具和通用资源工具从工作会话里摘掉。
+   * 调用方负责兜异常：agent/created 是 serial 事件，抛错会拖垮建会话。
+   */
+  function isolateWorkAgent(agent) {
+    const tools = agent?.ctx?.tools;
+    if (!tools || typeof tools.restrict !== 'function') return false;
+    if (isolatedAgents.has(agent)) return false;
+    const preset = presetIdOf(agent);
+    if (!preset) {
+      logger(`工作会话 MCP 隔离跳过：无法确定 preset（${agent?.id || '未知会话'}）`);
+      return false;
+    }
+    if (preset !== WORK_PRESET) return false;
+    const deny = mcpToolDenyList(tools);
+    if (!deny.length) {
+      logger(`工作会话 MCP 隔离跳过：没有可匹配的 MCP 工具（${agent?.id || '未知会话'}）`);
+      return false;
+    }
+    tools.restrict({ deny });
+    isolatedAgents.add(agent);
+    logger(`工作会话 MCP 工具已隔离：${agent?.id || '未知会话'}（${deny.length} 个）`);
+    return true;
+  }
+
   function visibleFor(agent) {
     if (!workflowEnabled) return false;
     try {
@@ -719,9 +783,23 @@ export function createWorkSessionTools({
 
   function register() {
     const tools = ctx?.tools;
+    let offAgentCreated = null;
+    if (typeof ctx?.on === 'function') {
+      try {
+        offAgentCreated = ctx.on('agent/created', ({ agent } = {}) => {
+          try {
+            isolateWorkAgent(agent);
+          } catch (error) {
+            logger(`工作会话 MCP 隔离失败：${error?.message ?? error}`);
+          }
+        });
+      } catch (error) {
+        logger(`工作会话 MCP 隔离监听注册失败：${error?.message ?? error}`);
+      }
+    }
     if (!tools || typeof tools.register !== 'function') {
       logger('工作会话工具未注册：ctx.tools 不可用');
-      return () => {};
+      return () => { try { offAgentCreated?.(); } catch {} };
     }
     const disposers = definitions.map((definition) => tools.register(definition, {
       when: ({ agent }) => visibleFor(agent),
@@ -731,6 +809,7 @@ export function createWorkSessionTools({
       for (const dispose of disposers) {
         try { dispose?.(); } catch {}
       }
+      try { offAgentCreated?.(); } catch {}
     };
   }
 

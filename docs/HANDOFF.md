@@ -105,7 +105,9 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **已完成（2026-12-04 09:59）**：实测 `work_start → 完成通知 → work_read` 全通。
 - **work_read 分页与完整输出（2026-12-04）**：`work_read` 支持 `offset` / `totalChars` / `nextOffset` 分页，单条不再截断到 1200 字，`maxChars` 上限 32000；工作会话结束时把本 turn 全部助手输出落到 `state/work-results/<sessionId>-<turn>.txt`，完成通知里附「完整输出（本 turn）：<路径>」。
 - **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
-- **逐 agent 隔离**：记忆/频道 MCP 是 profile 全局工具，工作会话也看得到；要做安全收口时在 `agent/created` 里用 `agent.ctx.tools.restrict` 按 preset 收窄。
+- **逐 agent 隔离（已实现 2026-12-04）**：`work-sessions.js` 的 `register()` 监听 `agent/created`，对 `onefish-work` 用 `agent.ctx.tools.restrict({ deny })` 摘掉 `mcp__onefish-core__` / `mcp__onefish-bili__` / `mcp__onefish-self-reminder__` 前缀工具和 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`；per-agent try/catch，WeakSet 去重；preset 投影优先、`session.header.agentPreset` 兜底。
+- **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——MCP server 的 instructions 仍会进工作会话的系统提示词，彻底隔离要按 preset 挂 MCP 客户端；MCP 掉线重连后新注册的工具不在本次 deny 名单里，会漏出；重载前已存在的 `onefish-work` 会话不自动隔离（回填待办）。
+- **待办**：回填重载前已存在的 `onefish-work` agent（对 `ctx.agents.list()` 里命中 preset 的 agent 补一次 `restrict`），以及 MCP 重连后对新增工具补 deny。
 - **模型选择**：工作会话目前用默认模型；按任务选模型时给 `work_start` 加 `model` / `provider`，走 `sessionController.selectModel`。
 
 ## 5. 不要踩的坑
