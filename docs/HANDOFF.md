@@ -13,6 +13,7 @@
 | DSH 会话 | `C:\Users\lala\.dsh\sessions` |
 | DSH profile | `C:\Users\lala\.dsh\profiles\desktop` |
 | 运行时 | Node v26.13.0 |
+| 包管理 | 只装了 npm；pnpm 未安装（测试统一用 npm） |
 
 ```powershell
 cd C:\Users\lala\.dsh\OneFish\package\onefish-core
@@ -39,10 +40,10 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 - `npm run doctor`：**11 通过 / 0 异常**。
 - `npm test`：**29 个文件全绿**。
-- 记忆：**624 条**（core 11 / active 541 / knowledge 61）；档案 **21 天**。
+- 记忆/档案：以 `npm run doctor` 输出为准。2026-12-04 16:00 前后快照：记忆共 627 条（core 11 / active 544 / knowledge 61，另有非 active 的 live 条目）、档案 21 天。
 - 会话索引：active day `2026-12-04`，21 条 recent 全部 `consolidated`。
 - 日摘要：`2026-11-30` ~ `2026-12-03` 有；`11-28`、`11-29` 没有（见 §4.2）。
-- 上下文注入：**已线上验证**——12-04 的日会话日志里 1 条开机包、8 条时间戳、5 条召回、2 条工作会话完成通知，都是 `user/message`（source kind `onefish-*`），模型可见。
+- 上下文注入：**已线上验证**。12-04 日会话日志实测 `{"onefish-boot":1,"onefish-time":20,"onefish-recall":17,"onefish-work":8}`（计数随会话继续增长，以 §6 的 zstd 脚本实测为准）。
 - 工作会话：**已实际派工**——`Work · 派工链路验证（只读）` 完成并通知；registry 在 `state/work-sessions.json`。`config.json` 没有显式 `work` 段，跑默认值（enabled / maxActive=2 / waitMaxMs=90000 / notifyOwner=true）。
 - 线上组件：`bili`、`self-reminder` 作为**子组件**装载成功。
 - preset：`onefish-core`（对话/编排）与 `onefish-work`（执行）都已注册。
@@ -75,12 +76,11 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 ## 4. 下一回合待办
 
-### 4.1 P1：`isLoopback` 只看 Host 头
+### 4.1 P1（已完成 2026-12-04）
 
-- 位置：`package/onefish-core/lib/index.js:452`。
-- 现状：只看 `Host: 127.0.0.1`；若 DSH 监听在非回环地址，伪造 Host 可读接口。写操作另有同源检查（`:461`、`:504`）。
-- 建议：同时校验 `req.socket.remoteAddress` 属于回环（`127.0.0.0/8`、`::1`、`::ffff:127.*`）。
-- 验收：fake req 里 socket 远端为 `192.168.x.x` + Host 回环 → 403。
+- 现状：`isLoopback` 现在是「socket `remoteAddress` + Host 头」双条件（`127.0.0.0/8`、`::1`、`::ffff:127.*`，缺 socket 按非回环），任一不满足即 403。
+- 函数在 `lib/index.js:452`，测试在 `test/config-api.test.mjs`。
+- 仍需确认 DSH 只听回环。
 
 ### 4.2 P2：摘要回填 `11-28` / `11-29`（可选）
 
@@ -102,7 +102,8 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 ### 4.5 P2：工作会话的后续
 
-- **端到端已验证（2026-12-04）**：从 12-04 的日会话通过 `work_start` 派出了 `Work · 派工链路验证（只读）`，完成通知送达，registry 里 `status=done`；`work_send` / `work_read` / `work_stop` 仍建议各走一遍。
+- **已完成（2026-12-04 09:59）**：实测 `work_start → 完成通知 → work_read` 全通。
+- **work_read 分页与完整输出（2026-12-04）**：`work_read` 支持 `offset` / `totalChars` / `nextOffset` 分页，单条不再截断到 1200 字，`maxChars` 上限 32000；工作会话结束时把本 turn 全部助手输出落到 `state/work-results/<sessionId>-<turn>.txt`，完成通知里附「完整输出（本 turn）：<路径>」。
 - **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
 - **逐 agent 隔离**：记忆/频道 MCP 是 profile 全局工具，工作会话也看得到；要做安全收口时在 `agent/created` 里用 `agent.ctx.tools.restrict` 按 preset 收窄。
 - **模型选择**：工作会话目前用默认模型；按任务选模型时给 `work_start` 加 `model` / `provider`，走 `sessionController.selectModel`。
