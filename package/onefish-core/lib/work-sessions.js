@@ -94,6 +94,7 @@ export function createWorkSessionTools({
   const lastTexts = new Map(); // sessionId → 本 turn 按顺序到达的助手正文（string[]）
   const notifying = new Set();
   const WORK_PRESET = String(work.preset || 'onefish-work');
+  const MAIN_PRESET = 'onefish-core';
   const MCP_TOOL_PREFIXES = ['mcp__onefish-core__', 'mcp__onefish-bili__', 'mcp__onefish-self-reminder__'];
   const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
   const deniedByAgent = new WeakMap(); // agent → Set<已经提交给 restrict 的工具名>
@@ -187,12 +188,24 @@ export function createWorkSessionTools({
     return id;
   }
 
-  function ownedItem(state, sessionId, ownerSessionId) {
+  /**
+   * 管理权按身份判，不按会话 id：只有 onefish-core preset 的调用方能管理工作会话。
+   * 工具可见性只对 onefish-core 放开，但执行时仍要再验一次，不能只靠可见性。
+   */
+  function requireMainCaller(exec) {
+    const id = callerSession(exec);
+    if (presetIdOf(exec?.agent) !== MAIN_PRESET) {
+      throw new Error('只有 OneFish 主会话能管理工作会话');
+    }
+    return id;
+  }
+
+  /** 取工作会话；ownerSessionId 只表示出处，不参与鉴权。 */
+  function managedItem(state, sessionId) {
     const id = String(sessionId || '').trim();
     if (!id) throw new Error('sessionId 不能为空');
     const item = state.items.find((row) => row.id === id);
     if (!item) throw new Error(`没有找到工作会话：${id}`);
-    if (item.ownerSessionId !== ownerSessionId) throw new Error('只能操作自己派出的工作会话');
     return item;
   }
 
@@ -404,19 +417,59 @@ export function createWorkSessionTools({
     }
   }
 
+  /** 当前活跃日会话的 id（core.session.current()），拿不到返回空串。 */
+  function activeSessionId() {
+    try {
+      const active = core?.session?.current?.();
+      return String(active?.sessionId || '').trim();
+    } catch (error) {
+      logger(`读取当前日会话失败：${error?.message ?? error}`);
+      return '';
+    }
+  }
+
+  /**
+   * 通知投递目标：优先当前活跃日会话（agent 存活且 preset 是 onefish-core），
+   * 其次回退出处会话（item.ownerSessionId），都不行返回 null（调用方写 pendingNotice）。
+   * 旧日会话退场后，通知不会扔进一个关掉的会话。
+   */
+  function noticeTarget(ownerSessionId) {
+    const registry = agents();
+    if (!registry || typeof registry.get !== 'function') return null;
+    const activeId = activeSessionId();
+    if (activeId) {
+      const active = registry.get(activeId);
+      if (active && typeof active.followup === 'function' && presetIdOf(active) === MAIN_PRESET) {
+        return { sessionId: activeId, agent: active, fallback: false };
+      }
+    }
+    const ownerId = String(ownerSessionId || '').trim();
+    if (ownerId) {
+      const owner = registry.get(ownerId);
+      if (owner && typeof owner.followup === 'function') {
+        return { sessionId: ownerId, agent: owner, fallback: Boolean(activeId) };
+      }
+    }
+    return null;
+  }
+
   function deliver(ownerSessionId, text) {
     if (work.notifyOwner === false) return false;
-    const registry = agents();
-    const agent = registry && typeof registry.get === 'function' ? registry.get(ownerSessionId) : null;
-    if (!agent || typeof agent.followup !== 'function') return false;
+    const target = noticeTarget(ownerSessionId);
+    if (!target) return false;
     try {
-      agent.followup({
+      // followup 收的是完整 UserMessage：缺 id/role 的 user/message 在 append 时不报错，
+      // 重载历史才报 corrupt；不要只传 content/source。
+      target.agent.followup({
+        id: randomUUID(),
+        role: 'user',
         content: [{ type: 'text', text }],
         source: { kind: 'onefish-work' },
       });
+      if (target.fallback) logger(`工作会话通知回退到出处会话：${target.sessionId}`);
       return true;
     } catch (error) {
-      logger(`工作会话通知失败 ${ownerSessionId}：${error?.message ?? error}`);
+      logger(`工作会话通知失败 ${target.sessionId}：${error?.message ?? error}`);
       return false;
     }
   }
@@ -509,14 +562,14 @@ export function createWorkSessionTools({
   const definitions = [
     tool(
       'session_list',
-      '列出会话。默认只列出你派出的工作会话；scope=all 只读列出全部普通会话（不含 subagent），只返回元数据，不读正文。',
+      '列出会话。默认列出全部工作会话（OneFish 主会话可以管理所有 worker，不只自己派出的）；scope=all 只读列出全部普通会话（不含 subagent），只返回元数据，不读正文。',
       {
         scope: { type: 'string', description: "work（默认）或 all" },
         limit: { type: 'number', description: '最多返回几条，默认 10，最大 50' },
       },
       [],
       async (args, exec) => {
-        const owner = callerSession(exec);
+        requireMainCaller(exec);
         const limit = Math.max(1, Math.min(50, Number(args.limit) || 10));
         const scope = String(args.scope || 'work');
         if (scope === 'all') {
@@ -538,10 +591,10 @@ export function createWorkSessionTools({
         }
         const state = readState();
         const rows = state.items
-          .filter((item) => item.ownerSessionId === owner)
+          .slice()
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .slice(0, limit);
-        if (!rows.length) return '（还没有派过工作会话）';
+        if (!rows.length) return '（还没有工作会话）';
         return rows.map((item) => `- ${sessionRow(item)}`).join('\n');
       },
     ),
@@ -559,7 +612,7 @@ export function createWorkSessionTools({
       ['task'],
       async (args, exec) => {
         if (!workflowEnabled) throw new Error('工作会话未启用（config.work.enabled=false）');
-        const owner = callerSession(exec);
+        const owner = requireMainCaller(exec);
         const task = String(args.task || '').trim();
         if (!task) throw new Error('task 不能为空');
         if (task.length > MAX_TASK_CHARS) throw new Error(`task 不能超过 ${MAX_TASK_CHARS} 字`);
@@ -702,20 +755,20 @@ export function createWorkSessionTools({
     ),
     tool(
       'work_send',
-      '给自己的一个工作会话追加一条消息（排队投递，不会打断正在跑的 turn）。只能操作自己派出的会话。',
+      '给一个工作会话追加消息（排队投递，不会打断正在跑的 turn）。OneFish 主会话可以管理所有工作会话。',
       {
         sessionId: { type: 'string', description: '工作会话 id' },
         message: { type: 'string', description: '追加的要求或补充信息（最多 8000 字）' },
       },
       ['sessionId', 'message'],
       async (args, exec) => {
-        const owner = callerSession(exec);
+        requireMainCaller(exec);
         const sessionId = String(args.sessionId || '').trim();
         const message = String(args.message || '').trim();
         if (!message) throw new Error('message 不能为空');
         if (message.length > MAX_MESSAGE_CHARS) throw new Error(`message 不能超过 ${MAX_MESSAGE_CHARS} 字`);
         const state = readState();
-        ownedItem(state, sessionId, owner);
+        managedItem(state, sessionId);
         const sc = controller();
         if (!sc || typeof sc.prompt !== 'function') throw new Error('DSH 会话控制器不可用');
         await sc.prompt({
@@ -736,22 +789,22 @@ export function createWorkSessionTools({
     ),
     tool(
       'work_status',
-      '查看工作会话状态；省略 sessionId 时列出自己全部工作会话。waitMs>0 时最多等待这么久（上限见配置）。',
+      '查看工作会话状态；省略 sessionId 时列出全部工作会话（OneFish 主会话可以管理所有 worker）。waitMs>0 时最多等待这么久（上限见配置）。',
       {
         sessionId: { type: 'string', description: '工作会话 id；省略则列出全部' },
         waitMs: { type: 'number', description: '最多等待毫秒数，默认 0' },
       },
       [],
       async (args, exec) => {
-        const owner = callerSession(exec);
+        requireMainCaller(exec);
         const sessionId = String(args.sessionId || '').trim();
         const state = readState();
         if (!sessionId) {
-          const rows = state.items.filter((item) => item.ownerSessionId === owner).sort((a, b) => b.updatedAt - a.updatedAt);
-          if (!rows.length) return '（还没有派过工作会话）';
+          const rows = state.items.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+          if (!rows.length) return '（还没有工作会话）';
           return rows.map((item) => `- ${sessionRow(item)}${item.pendingNotice ? ' | 有未读通知' : ''}`).join('\n');
         }
-        const item = ownedItem(state, sessionId, owner);
+        const item = managedItem(state, sessionId);
         const sc = controller();
         let running = ACTIVE_STATUSES.has(item.status);
         let live = '';
@@ -814,9 +867,9 @@ export function createWorkSessionTools({
       },
       ['sessionId'],
       async (args, exec) => {
-        const owner = callerSession(exec);
+        requireMainCaller(exec);
         const sessionId = String(args.sessionId || '').trim();
-        ownedItem(readState(), sessionId, owner);
+        managedItem(readState(), sessionId);
         const limit = Math.max(1, Math.min(40, Number(args.limit) || 6));
         const maxChars = Math.max(500, Math.min(32000, Number(args.maxChars) || 4000));
         const offset = Math.max(0, Math.trunc(Number(args.offset) || 0));
@@ -844,16 +897,16 @@ export function createWorkSessionTools({
     ),
     tool(
       'work_stop',
-      '取消工作会话当前的 turn，可选把它归档隐藏。只能操作自己派出的会话。',
+      '取消工作会话当前的 turn，可选把它归档隐藏。OneFish 主会话可以管理所有工作会话。',
       {
         sessionId: { type: 'string', description: '工作会话 id' },
         archive: { type: 'boolean', description: '是否同时归档隐藏，默认 false' },
       },
       ['sessionId'],
       async (args, exec) => {
-        const owner = callerSession(exec);
+        requireMainCaller(exec);
         const sessionId = String(args.sessionId || '').trim();
-        ownedItem(readState(), sessionId, owner);
+        managedItem(readState(), sessionId);
         const sc = controller();
         let cancelError = '';
         if (sc && typeof sc.cancel === 'function') {
