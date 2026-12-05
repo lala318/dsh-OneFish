@@ -4,6 +4,8 @@
 
 本文只做调研，不改 `package/onefish-core` 任何代码、不改配置、不重载插件、不跑测试。
 
+> **状态（2026-12-05）**：本文的 MCP 部分已被 `docs/mcp-preset-isolation.md` 复核更新。原文「MCP server 的 instructions 会进工作会话提示词」的结论不成立——那段提示词实际是 `dsh-mcp-resources` 的服务器名单段，三个 server 都未声明 instructions。下文相关两处已就地标注更正。
+
 ---
 
 ## 0. 证据口径（重要）
@@ -556,7 +558,7 @@ sweepLiveAgents('插件加载');
 
 **需要主人做什么**：`npm test` 通过后**重载 onefish-core 插件**（或重启 DSH）。之后无需再手动干预：以后每个新 `onefish-work` agent、每次 MCP 换工具集，都会被自动补摘。
 
-**残留**：仍不能摘 MCP server 的 instructions（范围外）；仍不能摘 agent 作用域内注册的工具（A.4 边界，本部署不涉及）。
+**残留**：仍不能摘 MCP 相关的提示词段（范围外）；仍不能摘 agent 作用域内注册的工具（A.4 边界，本部署不涉及）。（2026-12-05 复核：那段提示词实际是 `dsh-mcp-resources` 的服务器名单段，三个 server 都未声明 instructions，见 `docs/mcp-preset-isolation.md` §0.3）
 
 ---
 
@@ -587,7 +589,7 @@ sweepLiveAgents('插件加载');
 
 **需要主人做什么**：改完 → `npm test` → **重载 onefish-core 插件并使 preset 重新注册**（不是简单的 worker 重启，需要宿主层面重载）→ 然后必须**人工确认**：新建一个 `onefish-work` 会话，看日志有隔离记录、工具表里没有 `mcp__onefish-core__*`，并且 preset 没有 broken 状态。
 
-**为什么不推荐现在做**：收益（少一次 `agents.list()` 遍历、省掉 per-agent 记账）远小于风险（preset 挂不上 = worker 全废），而方案 2 已经把两个漏口都堵上且可单测。等以后真的要「彻底隔离」（连 instructions 一起摘，需要按 preset 挂 MCP client）时，再一起做因果更划算。
+**为什么不推荐现在做**：收益（少一次 `agents.list()` 遍历、省掉 per-agent 记账）远小于风险（preset 挂不上 = worker 全废），而方案 2 已经把两个漏口都堵上且可单测。等以后真的要「彻底隔离」（连 MCP 提示词段一起摘，需要按 preset 挂 MCP client）时，再一起做因果更划算。（2026-12-05 复核：那段提示词不是 server instructions，而是 `dsh-mcp-resources` 的服务器名单段，三个 server 都未声明 instructions，见 `docs/mcp-preset-isolation.md` §0.3）
 
 ---
 
