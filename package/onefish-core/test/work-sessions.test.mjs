@@ -15,12 +15,23 @@ const stateDir = path.join(temp, 'state');
 fs.mkdirSync(stateDir, { recursive: true });
 
 const followups = [];
+const followupTargets = []; // 每条通知投递给了哪个 owner 会话（用来验证「投给当前日会话」）
 const logs = [];
 const listeners = new Map();
+/** 假 OneFish 主会话：preset=onefish-core，followup 记录消息和投递目标。 */
+const makeOwner = (id) => ({
+  session: { id, preset: 'onefish-core' },
+  followup: (message) => {
+    followups.push(message);
+    followupTargets.push(id);
+  },
+});
 const agents = new Map([
-  ['owner-1', { session: { id: 'owner-1' }, followup: (message) => followups.push(message) }],
-  ['owner-2', { session: { id: 'owner-2' }, followup: (message) => followups.push(message) }],
+  ['owner-1', makeOwner('owner-1')],
+  ['owner-2', makeOwner('owner-2')],
 ]);
+/** core.session.current() 的返回值：null 表示当天还没有活跃日会话。 */
+let activeSession = null;
 // 工作会话的假 agent：work_start 建完会话后，用它验证 agent.model.select 收到了什么。
 const workAgents = new Map();
 const selectCalls = [];
@@ -154,6 +165,7 @@ const core = {
     },
   },
   paths: { home: path.join(temp, 'onefish-data'), stateDir },
+  session: { current: () => activeSession },
   log: () => {},
 };
 
@@ -165,7 +177,7 @@ const service = createWorkSessionTools({
   logger: (line) => logs.push(String(line)),
 });
 const definitions = new Map(service.definitions.map((definition) => [definition.name, definition]));
-const exec = (owner, callId) => ({ agent: { session: { id: owner } }, callId, signal: undefined });
+const exec = (owner, callId, preset = 'onefish-core') => ({ agent: { session: { id: owner, preset } }, callId, signal: undefined });
 
 function readState() {
   return JSON.parse(fs.readFileSync(service.stateFile, 'utf8'));
@@ -341,10 +353,13 @@ try {
     /上限/,
   );
 
-  // 归属：别人的会话不能操作
+  // 管理权按身份判：跨会话是允许的，但非 onefish-core 的调用方一律拒绝
   await assert.rejects(
-    () => definitions.get('work_send').execute({ sessionId: 'session-work-1', message: '继续' }, exec('owner-2', 'call-x')),
-    /只能操作自己派出的工作会话/,
+    () => definitions.get('work_send').execute(
+      { sessionId: 'session-work-1', message: '继续' },
+      exec('owner-2', 'call-x', 'onefish-work'),
+    ),
+    /只有 OneFish 主会话能管理工作会话/,
   );
 
   // work_read：只给正文，过滤注入内容
@@ -415,6 +430,10 @@ try {
   assert.equal(followups.length, 1, '应通知创建者一次');
   assert.match(followups[0].content[0].text, /【工作会话完成】/);
   assert.match(followups[0].content[0].text, /已改完，共 3 处/);
+  assert.equal(followups[0].role, 'user', 'followup 必须是完整 UserMessage（role=user）');
+  assert.equal(typeof followups[0].id, 'string', 'followup 消息必须带 id');
+  assert.ok(followups[0].id.length > 0);
+  assert.equal(followups[0].source?.kind, 'onefish-work', 'followup 必须带 source.kind');
   assert.equal(readState().items.find((item) => item.id === 'session-work-1').status, 'done');
 
   await service.handleEvent(
@@ -433,7 +452,7 @@ try {
   );
   const pending = readState().items.find((item) => item.id === offlineId).pendingNotice;
   assert.ok(pending, '创建者离线时应留 pending');
-  agents.set('owner-2', { session: { id: 'owner-2' }, followup: (message) => followups.push(message) });
+  agents.set('owner-2', makeOwner('owner-2'));
   const offlineStatus = await definitions.get('work_status').execute({ sessionId: offlineId }, exec('owner-2', 'call-8'));
   assert.match(offlineStatus, /【工作会话完成】/);
   assert.equal(readState().items.find((item) => item.id === offlineId).pendingNotice, '');
@@ -469,6 +488,10 @@ try {
   assert.equal(savedTurn1, `${firstPart}\n\n${secondPart}`, '落盘应包含同一 turn 的两段且顺序正确');
   assert.ok(savedTurn1.indexOf('第一段汇报开头') < savedTurn1.indexOf('第二段汇报开头'));
   const finalNotice = followups.at(-1).content[0].text;
+  assert.equal(followups.at(-1).role, 'user', '第二条通知也必须是完整 UserMessage');
+  assert.equal(typeof followups.at(-1).id, 'string');
+  assert.ok(followups.at(-1).id.length > 0);
+  assert.equal(followups.at(-1).source?.kind, 'onefish-work');
   assert.match(finalNotice, /【工作会话完成】/);
   assert.ok(finalNotice.includes(`完整输出（本 turn）：${resultFile}`), '通知里应含「完整输出（本 turn）：」绝对路径');
   assert.ok(finalNotice.includes('第一段汇报开头'));
@@ -796,6 +819,119 @@ try {
     );
     assert.match(status, /模型：默认/);
     assert.equal(service._internal.modelLabel(legacy), '默认');
+  }
+
+  // ── 管理权：按 preset 判身份，不按会话 id ────────────────────────────────
+  const sessionIdOf = (text) => /会话：(\S+)/.exec(String(text))?.[1] || '';
+  const finishWorker = async (sessionId, text = '完成') => {
+    await service.handleEvent({ id: sessionId }, { type: 'assistant/message', data: { message: { content: text } } });
+    await service.handleEvent({ id: sessionId }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+  };
+
+  // 1) A 派出 worker，B（同为 onefish-core）能读、能发、能停
+  {
+    const text = await definitions.get('work_start').execute({ task: 'A 派出的任务' }, exec('owner-1', 'mgmt-1'));
+    const id = sessionIdOf(text);
+    assert.match(id, /^session-work-/, '应拿到 worker 会话 id');
+
+    const read = await definitions.get('work_read').execute({ sessionId: id }, exec('owner-2', 'mgmt-read-1'));
+    assert.match(read, /已改完/, 'B 应能读 A 派出的 worker');
+
+    const sent = await definitions.get('work_send').execute(
+      { sessionId: id, message: '继续' },
+      exec('owner-2', 'mgmt-send-1'),
+    );
+    assert.match(sent, /已投递/);
+    assert.equal(calls.prompt.at(-1).sessionId, id, 'B 的指令应投到 A 的 worker');
+
+    const stopped = await definitions.get('work_stop').execute({ sessionId: id }, exec('owner-2', 'mgmt-stop-1'));
+    assert.match(stopped, /已停止/);
+    assert.equal(readState().items.find((row) => row.id === id).status, 'stopped');
+  }
+
+  // 2) work_status 无参 / session_list 默认都列出所有 worker（不只调用方自己派出的）
+  {
+    const text = await definitions.get('work_start').execute({ task: '列表可见性' }, exec('owner-1', 'mgmt-2'));
+    const id = sessionIdOf(text);
+    const listed = await definitions.get('work_status').execute({}, exec('owner-2', 'mgmt-list-2'));
+    assert.ok(listed.includes(id), 'B 无参 work_status 应看到 A 派出的 worker');
+    const sessions = await definitions.get('session_list').execute({}, exec('owner-2', 'mgmt-list-2b'));
+    assert.ok(sessions.includes(id), 'session_list 也应列出全部 worker');
+  }
+
+  // 3) 非 onefish-core 调用方：一律拒绝，错误信息明确
+  {
+    const id = readState().items.find((row) => row.status === 'running')?.id || 'session-work-1';
+    const denied = [
+      ['work_send', { sessionId: id, message: 'x' }],
+      ['work_read', { sessionId: id }],
+      ['work_status', { sessionId: id }],
+      ['work_stop', { sessionId: id }],
+      ['session_list', {}],
+    ];
+    for (const [tool, args] of denied) {
+      await assert.rejects(
+        () => definitions.get(tool).execute(args, exec('owner-2', `mgmt-deny-${tool}`, 'onefish-work')),
+        /只有 OneFish 主会话能管理工作会话/,
+        `${tool} 应拒绝非主会话`,
+      );
+    }
+  }
+
+  // 4) 完成通知投给当前活跃日会话（core.session.current()），不是投给当初派出的 A
+  {
+    const text = await definitions.get('work_start').execute({ task: '通知投给当前日会话' }, exec('owner-1', 'mgmt-notify-4'));
+    const id = sessionIdOf(text);
+    activeSession = { sessionId: 'owner-2' };
+    try {
+      const before = followupTargets.length;
+      await finishWorker(id, '通知测试输出');
+      assert.equal(followupTargets.length, before + 1, '应投递一次');
+      assert.equal(followupTargets.at(-1), 'owner-2', '完成通知应投给当前活跃日会话 B，而不是 A');
+    } finally {
+      activeSession = null;
+    }
+  }
+
+  // 5) 活跃会话不可用（current() 指向的 agent 不存在）→ 回退到出处会话
+  {
+    const text = await definitions.get('work_start').execute({ task: '回退出处会话' }, exec('owner-1', 'mgmt-notify-5'));
+    const id = sessionIdOf(text);
+    activeSession = { sessionId: 'session-gone' };
+    try {
+      await finishWorker(id, '回退测试输出');
+      assert.equal(followupTargets.at(-1), 'owner-1', '活跃会话不可用时应回退出处会话');
+      assert.ok(logs.some((line) => line.includes('回退到出处会话')), '回退要记日志');
+    } finally {
+      activeSession = null;
+    }
+  }
+
+  // 6) 活跃会话与出处会话都不可用 → 写 pendingNotice，work_status 能读出来
+  {
+    const text = await definitions.get('work_start').execute({ task: '两边都不在' }, exec('owner-1', 'mgmt-notify-6'));
+    const id = sessionIdOf(text);
+    const savedOwner = agents.get('owner-1');
+    agents.delete('owner-1');
+    try {
+      await finishWorker(id, '离线通知输出');
+      const item = readState().items.find((row) => row.id === id);
+      assert.ok(item.pendingNotice, '两者都不可用时应写 pendingNotice');
+      assert.match(item.pendingNotice, /【工作会话完成】/);
+    } finally {
+      agents.set('owner-1', savedOwner);
+    }
+    const status = await definitions.get('work_status').execute({ sessionId: id }, exec('owner-2', 'mgmt-status-6'));
+    assert.match(status, /【工作会话完成】/, 'work_status 应能读出 pendingNotice');
+    assert.equal(readState().items.find((row) => row.id === id).pendingNotice, '', '读一次后应清空');
+  }
+
+  // 7) work_start 仍然把调用方记成 ownerSessionId（出处语义不变）
+  {
+    const text = await definitions.get('work_start').execute({ task: '出处记录' }, exec('owner-2', 'mgmt-7'));
+    const id = sessionIdOf(text);
+    const item = readState().items.find((row) => row.id === id);
+    assert.equal(item.ownerSessionId, 'owner-2', 'ownerSessionId 仍记录派出的会话');
   }
 
   console.log('✅ 工作会话编排测试通过');
