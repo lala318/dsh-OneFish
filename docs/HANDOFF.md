@@ -54,6 +54,9 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 | commit | 内容 |
 | --- | --- |
+| `a3cf464` | `docs(mcp)`：按 preset 挂 MCP 的可行性查证与风险清单 |
+| `004806d` | `docs(worklog)`：工作记录设计草案（方案 A/B/C、四个待拍板项） |
+| `00c2763` | `fix(work)`：`deliver()` 的 followup payload 补 `id`/`role`（缺字段的 user/message 重载才报 corrupt）；管理权改按 preset 判（`onefish-core` 可管全部 worker），`ownerSessionId` 降为出处；完成通知优先投当前活跃日会话 |
 | `1a351b5` | `work_start` 按档位选模型（`config.work.models` 的 quick/deep），走会话级 `agent.model.select()`，不碰全局默认 |
 | `c5cfcfb` | 工作会话隔离补漏：加载时回填存量 worker + 订阅 `tools/change` 增量补摘 MCP（接 `0081e04`），带重入 guard 与记账回滚 |
 | `00754b3` | 把 `【当前时间】` 加进注入前缀表，避免时间戳被当成主人原话写进摘要/记忆 |
@@ -108,10 +111,11 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **work_read 分页与完整输出（2026-12-04）**：`work_read` 支持 `offset` / `totalChars` / `nextOffset` 分页，单条不再截断到 1200 字，`maxChars` 上限 32000；工作会话结束时把本 turn 全部助手输出落到 `state/work-results/<sessionId>-<turn>.txt`，完成通知里附「完整输出（本 turn）：<路径>」。
 - **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
 - **逐 agent 隔离（已实现 2026-12-04）**：`work-sessions.js` 的 `register()` 监听 `agent/created`，对 `onefish-work` 用 `agent.ctx.tools.restrict({ deny })` 摘掉 `mcp__onefish-core__` / `mcp__onefish-bili__` / `mcp__onefish-self-reminder__` 前缀工具和 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`；per-agent try/catch，WeakSet 去重；preset 投影优先、`session.header.agentPreset` 兜底。
-- **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——MCP server 的 instructions 仍会进工作会话的系统提示词，彻底隔离要按 preset 挂 MCP 客户端（未做，见 `docs/work-isolation-gaps.md` 的方案 3）。原先的两个漏口（重载前已存活的会话不补摘、MCP 重连后的新工具名不在 deny 快照里）已于 2026-12-05 修掉，见下一条。
+- **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——工作会话的系统提示词里仍有一段 MCP 相关段落，但它的真身是 `dsh-mcp-resources` 的服务器名单，不是 server instructions（见 §5 #14）。彻底隔离要按 preset 挂 MCP 客户端（未做，风险与步骤见 `docs/mcp-preset-isolation.md` §7）。原先的两个漏口（重载前已存活的会话不补摘、MCP 重连后的新工具名不在 deny 快照里）已于 2026-12-05 修掉，见下一条。
 - **补漏（已实现 2026-12-05，待重载验证）**：`register()` 订阅 `tools/change`，并对 `ctx.agents.list()` 里命中 `onefish-work` 的存量 agent 回填一次（堵「加载前已存活」）；每次只把**新增**的工具名交给 `restrict`（差集，不重发全名单），MCP 重连后新注册的名字由下一次工具事件补摘（堵「新工具漏出」）；`sweeping` 挡住 `restrict` 自己触发的同步重入，先记账再 `restrict`、抛错时回滚这一批以便下次事件重试；非 `onefish-work` 会话连工具清单都不读。机制、源码行号、方案对比与未确认项见 `docs/work-isolation-gaps.md`。
-- **管理权（2026-12-05，待重载验证）**：管理权按身份判、不按会话 id——`ownedItem()` 换成 `managedItem()` + `requireMainCaller()`，凡是 `onefish-core` preset 的调用方都能管理**全部** worker（`work_read` / `work_send` / `work_status` / `work_stop` / `session_list`），非 core 一律拒绝（工具可见性只对 core 放开，执行时仍再验一次）。`ownerSessionId` 降级为**出处**：`work_start` 照旧记录调用方，但它不再决定管理权。`work_status` / `session_list` 省略 id 时列出所有 worker，不再只列自己派出的。完成通知改为优先投 `core.session.current()?.sessionId`（要求该 agent 存活且 preset 是 `onefish-core`），其次回退 `item.ownerSessionId`，两者都不可用才写 `pendingNotice`——旧日会话退场后，通知不会扔进一个关掉的会话。
+- **管理权（2026-12-05，待重载验证）**：`requireMainCaller()` 按 `presetIdOf(exec.agent) === 'onefish-core'` 验身份，不再要求 `ownerSessionId` 相同；`work_status` / `session_list` 无参时列全部 worker；`noticeTarget()` 的回退链是「当前活跃日会话 → 出处会话 → pendingNotice」。测试见 `test/work-sessions.test.mjs` 的管理权段。
 - **模型选择（已实现 2026-12-05，待重载验证）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
+- **工作记录（草案，待主人拍板）**：设计见 `docs/work-log-design.md`；推荐方案 C（明细进 `work/log.jsonl`，日终压一条进记忆）。**关键前提**：记忆的 `space` 字段在注入路径上没有被过滤（`coreBlock` / `activeBlock` / `memory.search` / `recallCandidates` / MCP 工具都不看 space），所以不能直接把工作流水写成 `space:'work'` 的 active 条目。
 
 ## 5. 不要踩的坑
 
@@ -127,6 +131,8 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 10. **work_* 的可见性与管理权都按 preset 判**：可见性靠 `agentPresets.presetForSession(session) === 'onefish-core'`（preset 改动只影响新会话，12-04 起的新日会话已带 `work_*`）。管理权在执行时再验一次身份：凡是 `onefish-core` 调用方都能管理**所有** worker，非 core 一律拒绝——所以「昨天的 worker 今天管不了」不会再出现。`ownerSessionId` 只是**出处**，不决定谁能操作；它同时是完成通知的兜底地址（优先投当前活跃日会话 `core.session.current()`，见 §4.5「管理权」）。
 11. **`developer/message` 不能传文本上下文**：DSH 的 `projectToolUpdates` 只保留工具声明更新，文本型 `developer/message` 在轨迹里可见但不会进入模型请求。开机包/时间戳/召回统一走 `lib/context-injector.js` 的 `agent/pre-step` 注入（ADR-0009）；`session-adapter.injectContext` 已 deprecated。12-04 的会话日志已确认 1 条 boot / 8 条 time / 5 条 recall / 2 条 work 通知，均为 `user/message`（source kind `onefish-*`）。
 12. **`agent.followup()` 必须传完整 `UserMessage`**：`id` + `role: 'user'` + `content` + `source`。缺 `role` 的 `user/message` 在 append 时不报错（`dsh-session` 只在加载/adopt 时校验消息形态），重载会话才报 `stored session … failed validation: message must have role "user"`；profile 里的 `dsh-context` 只会补 `id`、不补 `role`，别依赖。**DSH 的 `followup` README 示例只写 `content/source`，不要照抄**；按 `lib/context-injector.js` 的 `contextMessage()` 造型写，`test/work-sessions.test.mjs` 有 payload 断言。
+13. **`space` 不参与注入过滤**：往记忆里写非 `master` 空间的条目，只要 `tier` 是 `core`/`active`，照样进开机包和每轮召回。要隔离得改读路径，别指望 `space` 字段。
+14. **MCP 尾巴的真身**：worker 系统提示词里的「MCP 相关段落」不是 server instructions（三个 server 都没声明 instructions），而是 `dsh-mcp-resources` 的 `## MCP resource servers` 名单段；把 MCP 行挪进 preset 能根治，但会让 `standard` 失去全部 MCP、preset 挂坏连 core 会话都建不出来，动手前先读 `docs/mcp-preset-isolation.md` §7。
 
 ## 6. 验证与排查
 
