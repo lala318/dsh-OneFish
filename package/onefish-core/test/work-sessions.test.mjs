@@ -21,6 +21,31 @@ const agents = new Map([
   ['owner-1', { session: { id: 'owner-1' }, followup: (message) => followups.push(message) }],
   ['owner-2', { session: { id: 'owner-2' }, followup: (message) => followups.push(message) }],
 ]);
+// 工作会话的假 agent：work_start 建完会话后，用它验证 agent.model.select 收到了什么。
+const workAgents = new Map();
+const selectCalls = [];
+let selectThrows = '';
+// 假 LLM 服务：提供 provider / 模型 / reasoningEfforts，供 work_start 的模型校验使用。
+const llmModels = {
+  'opencode-go': [{ id: 'glm-5.3-flash' }, { id: 'deepseek-v4.1-flash' }, { id: 'claude-haiku-5-5' }],
+};
+const llmEfforts = {
+  'glm-5.3-flash': ['low', 'high', 'max'],
+  'deepseek-v4.1-flash': ['low', 'high', 'max'],
+  'claude-haiku-5-5': ['xhigh', 'max'],
+};
+let llmAvailable = true;
+const llmService = {
+  listProviders: () => Object.keys(llmModels).map((id) => ({ id, name: id })),
+  async listModels(provider) {
+    if (!llmModels[provider]) throw new Error(`unknown provider: ${provider}`);
+    return llmModels[provider].map((entry) => ({ ...entry }));
+  },
+  async resolveModelInfo(provider, model) {
+    const efforts = llmEfforts[model] || [];
+    return { provider, model, reasoning: efforts.length ? { efforts: efforts.map((id) => ({ id, name: id })) } : undefined };
+  },
+};
 
 let created = 0;
 let longText = '';
@@ -29,7 +54,17 @@ const sessionController = {
   async create(request) {
     calls.create.push(request);
     created += 1;
-    return { sessionId: `session-work-${created}`, agentPreset: request.agentPreset };
+    const sessionId = `session-work-${created}`;
+    workAgents.set(sessionId, {
+      id: sessionId,
+      model: {
+        select(selection) {
+          selectCalls.push({ sessionId, selection });
+          if (selectThrows) throw new Error(selectThrows);
+        },
+      },
+    });
+    return { sessionId, agentPreset: request.agentPreset };
   },
   async rename(request) { calls.rename.push(request); return { title: request.title, seq: 1 }; },
   async prompt(request) { calls.prompt.push(request); return { accepted: true }; },
@@ -88,10 +123,11 @@ const ctx = {
     },
   },
   get(name) {
-    if (name === 'agents') return { get: (id) => agents.get(id) || null };
+    if (name === 'agents') return { get: (id) => workAgents.get(id) || agents.get(id) || null };
     if (name === 'agentPresets') return agentPresets;
     if (name === 'sessionController') return sessionController;
     if (name === 'workspaceRegistry') return workspaceRegistry;
+    if (name === 'llm') return llmAvailable ? llmService : undefined;
     return undefined;
   },
   on(event, handler) {
@@ -110,6 +146,11 @@ const core = {
       resultMaxChars: 1200,
       waitMaxMs: 5000,
       notifyOwner: true,
+      models: {
+        quick: { provider: 'opencode-go', model: 'glm-5.3-flash', reasoningEffort: 'low' },
+        deep: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' },
+      },
+      defaultModel: '',
     },
   },
   paths: { home: path.join(temp, 'onefish-data'), stateDir },
@@ -589,6 +630,172 @@ try {
     assert.deepEqual([...h.handlers.keys()].sort(), ['agent/created', 'tools/change'], '两个监听都要注册');
     dispose();
     assert.equal(h.handlers.size, 0, 'disposer 应解掉 agent/created 与 tools/change');
+  }
+
+  // ── 按任务选模型：agent.model.select（不碰全局默认）───────────────────────
+  // 这一段会连建多个会话，把并发上限临时调高（上限本身已在上面用 maxActive=2 验证过）。
+  core.config.work.maxActive = 20;
+  const startWork = (args, callId) => definitions.get('work_start').execute(args, exec('owner-1', callId));
+  const findByCall = (callId) => readState().items.find((row) => row.callId === callId);
+
+  // 1) 不传 model：不调 select，状态为空，work_status 显示「默认」
+  {
+    const before = selectCalls.length;
+    const text = await startWork({ task: '不指定模型的任务' }, 'model-call-1');
+    assert.equal(selectCalls.length, before, '不传 model 时不应调用 agent.model.select');
+    const item = findByCall('model-call-1');
+    assert.equal(item.provider, '');
+    assert.equal(item.model, '');
+    assert.equal(item.reasoningEffort, '');
+    assert.match(text, /模型：默认/);
+    const status = await definitions.get('work_status').execute({ sessionId: item.id }, exec('owner-1', 'model-status-1'));
+    assert.match(status, /模型：默认/);
+  }
+
+  // 2) model: 'quick'：档位展开成 provider/model/effort，状态与返回值都对
+  {
+    const before = selectCalls.length;
+    const text = await startWork({ task: '轻活：改个错别字', model: 'quick' }, 'model-call-2');
+    assert.equal(selectCalls.length, before + 1, '选档位应调用一次 model.select');
+    assert.deepEqual(selectCalls.at(-1).selection, {
+      provider: 'opencode-go', model: 'glm-5.3-flash', reasoningEffort: 'low',
+    });
+    const item = findByCall('model-call-2');
+    assert.equal(item.provider, 'opencode-go');
+    assert.equal(item.model, 'glm-5.3-flash');
+    assert.equal(item.reasoningEffort, 'low');
+    assert.match(text, /quick/);
+    assert.match(text, /glm-5\.3-flash/);
+    const status = await definitions.get('work_status').execute({ sessionId: item.id }, exec('owner-1', 'model-status-2'));
+    assert.match(status, /模型：opencode-go\/glm-5\.3-flash（low）/);
+  }
+
+  // 3) model: 'deep' + reasoningEffort: 'high'：显式 effort 覆盖档位里的 max
+  {
+    const text = await startWork({ task: '重活：改架构', model: 'deep', reasoningEffort: 'high' }, 'model-call-3');
+    assert.deepEqual(selectCalls.at(-1).selection, {
+      provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high',
+    });
+    const item = findByCall('model-call-3');
+    assert.equal(item.reasoningEffort, 'high');
+    assert.match(text, /deep/);
+  }
+
+  // 4) 精确模型 id + provider
+  {
+    const text = await startWork(
+      { task: '精确指定模型', model: 'claude-haiku-5-5', provider: 'opencode-go', reasoningEffort: 'max' },
+      'model-call-4',
+    );
+    assert.deepEqual(selectCalls.at(-1).selection, {
+      provider: 'opencode-go', model: 'claude-haiku-5-5', reasoningEffort: 'max',
+    });
+    const item = findByCall('model-call-4');
+    assert.equal(item.model, 'claude-haiku-5-5');
+    assert.equal(item.provider, 'opencode-go');
+    assert.match(text, /claude-haiku-5-5/);
+  }
+
+  // 5) 未知模型 id 且没给 provider：抛错，且没有建会话
+  {
+    const before = calls.create.length;
+    await assert.rejects(
+      () => startWork({ task: '缺 provider', model: 'gpt-9-unknown' }, 'model-call-5'),
+      (error) => {
+        assert.match(error.message, /不是已配置的档位/);
+        assert.match(error.message, /quick/, '报错要带档位名');
+        assert.match(error.message, /opencode-go/, '报错要带可用 provider');
+        return true;
+      },
+    );
+    assert.equal(calls.create.length, before, '非法模型请求不许建会话');
+  }
+
+  // 6) provider/model 不在 listModels 里：抛错、不建会话、报错带可用 provider
+  {
+    const before = calls.create.length;
+    await assert.rejects(
+      () => startWork({ task: '模型不存在', model: 'gpt-9', provider: 'opencode-go' }, 'model-call-6'),
+      (error) => {
+        assert.match(error.message, /当前不可用/);
+        assert.match(error.message, /glm-5\.3-flash/, '报错要列该 provider 下可用的模型');
+        assert.match(error.message, /可用 provider：opencode-go/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => startWork({ task: 'provider 不存在', model: 'whatever', provider: 'nope' }, 'model-call-6b'),
+      /provider「nope」当前不可用/,
+    );
+    assert.equal(calls.create.length, before, '模型/provider 不存在都不许建会话');
+  }
+
+  // 7) effort 不在该模型的 efforts 里：抛错、不建会话（deepseek 没有 off）
+  {
+    const before = calls.create.length;
+    await assert.rejects(
+      () => startWork({ task: 'off 不存在', model: 'deep', reasoningEffort: 'off' }, 'model-call-7'),
+      (error) => {
+        assert.match(error.message, /不支持 reasoningEffort「off」/);
+        assert.match(error.message, /low, high, max/);
+        return true;
+      },
+    );
+    assert.equal(calls.create.length, before, '非法 effort 不许建会话');
+  }
+
+  // 8) ctx.llm 不可用：跳过校验，仍然建会话并 select，记日志
+  {
+    llmAvailable = false;
+    try {
+      const before = selectCalls.length;
+      const text = await startWork({ task: '没有 llm 也要能跑', model: 'quick' }, 'model-call-8');
+      assert.equal(selectCalls.length, before + 1, 'llm 不可用时跳过校验但仍 select');
+      assert.match(text, /quick/);
+      assert.ok(logs.some((line) => line.includes('模型未校验')), '跳过校验要记日志');
+    } finally {
+      llmAvailable = true;
+    }
+  }
+
+  // 9) agent.model.select 抛错：任务照常执行，返回值写明未生效
+  {
+    selectThrows = 'select boom';
+    try {
+      const before = calls.prompt.length;
+      const text = await startWork({ task: 'select 会抛错', model: 'quick' }, 'model-call-9');
+      assert.match(text, /未生效/);
+      assert.match(text, /select boom/);
+      assert.equal(calls.prompt.length, before + 1, 'select 失败也要照常 prompt');
+      assert.ok(logs.some((line) => line.includes('模型未生效')), 'select 失败要记日志');
+      const item = findByCall('model-call-9');
+      assert.equal(item.model, '', '没生效时状态记默认，不谎报');
+    } finally {
+      selectThrows = '';
+    }
+  }
+
+  // 10) 旧状态文件（没有新字段）读进来不炸，work_status 显示「默认」
+  {
+    fs.writeFileSync(service.stateFile, `${JSON.stringify({
+      version: 1,
+      items: [{
+        id: 'session-legacy', ownerSessionId: 'owner-1', callId: 'legacy-call', title: '旧会话',
+        cwd: '/repo', preset: 'onefish-work', task: 't', createdAt: 1, updatedAt: 2, status: 'done',
+        lastTurn: 1, lastNotifiedTurn: 1, lastNotifiedAt: 3, lastAssistant: 'ok',
+        lastError: '', pendingNotice: '', archivedAt: 0,
+      }],
+    }, null, 2)}\n`);
+    const legacy = service._internal.readState().items.find((row) => row.id === 'session-legacy');
+    assert.equal(legacy.provider, '');
+    assert.equal(legacy.model, '');
+    assert.equal(legacy.reasoningEffort, '');
+    const status = await definitions.get('work_status').execute(
+      { sessionId: 'session-legacy' },
+      exec('owner-1', 'model-status-10'),
+    );
+    assert.match(status, /模型：默认/);
+    assert.equal(service._internal.modelLabel(legacy), '默认');
   }
 
   console.log('✅ 工作会话编排测试通过');

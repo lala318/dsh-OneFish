@@ -82,6 +82,9 @@ export function createWorkSessionTools({
   const agentPresets = () => {
     try { return ctx?.get?.('agentPresets') ?? ctx?.agentPresets ?? null; } catch { return null; }
   };
+  const llm = () => {
+    try { return ctx?.get?.('llm') ?? ctx?.llm ?? null; } catch { return null; }
+  };
   const controller = () => sessionController || (() => {
     try { return ctx?.get?.('sessionController') ?? ctx?.sessionController ?? null; } catch { return null; }
   })();
@@ -113,6 +116,9 @@ export function createWorkSessionTools({
       cwd: String(raw.cwd || ''),
       workspaceId: String(raw.workspaceId || ''),
       preset: String(raw.preset || ''),
+      provider: String(raw.provider || ''),
+      model: String(raw.model || ''),
+      reasoningEffort: String(raw.reasoningEffort || ''),
       task: String(raw.task || '').slice(0, 500),
       createdAt: Number(raw.createdAt) || 0,
       updatedAt: Number(raw.updatedAt) || 0,
@@ -205,6 +211,111 @@ export function createWorkSessionTools({
     const raw = String(input || '').trim();
     if (!raw) return defaultCwd();
     return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(defaultCwd(), raw);
+  }
+
+  // ── 模型档位 ──────────────────────────────────────────────────
+  // 只调 agent.model.select()，绝不用 sessionController.selectModel：
+  // 后者会把选择写进 profile 的 agent-default-model（全局副作用，会让之后所有会话都跟着换模型）。
+
+  function workModelTiers() {
+    const models = work && typeof work.models === 'object' ? work.models : null;
+    return models && typeof models === 'object' ? models : {};
+  }
+
+  function modelLabel(value) {
+    const provider = String(value?.provider || '');
+    const model = String(value?.model || '');
+    if (!model) return '默认';
+    const effort = String(value?.reasoningEffort || '');
+    const route = provider ? `${provider}/${model}` : model;
+    return effort ? `${route}（${effort}）` : route;
+  }
+
+  /**
+   * 解析 work_start 的模型参数（纯函数，方便测）。
+   *
+   * - model 与 work.defaultModel 都为空 → null（不选模型，跟随全局默认）。
+   * - 命中档位名 → 用档位的 provider/model/effort，显式参数可覆盖。
+   * - 未命中 → 当精确模型 id，必须同时给 provider，否则抛错（带档位名与可用 provider）。
+   */
+  function resolveModelRequest(args, { tiers = {}, fallback = '', providers = [] } = {}) {
+    const tierMap = tiers && typeof tiers === 'object' ? tiers : {};
+    const tierNames = Object.keys(tierMap);
+    const requested = String(args?.model || '').trim();
+    const chosen = requested || String(fallback || '').trim();
+    if (!chosen) return null;
+    const rawProvider = String(args?.provider || '').trim();
+    const rawEffort = String(args?.reasoningEffort || '').trim();
+    const preset = tierMap[chosen];
+    if (preset && typeof preset === 'object') {
+      const provider = rawProvider || String(preset.provider || '').trim();
+      const model = String(preset.model || '').trim();
+      const effort = rawEffort || String(preset.reasoningEffort || '').trim();
+      return { tier: chosen, provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
+    }
+    if (!rawProvider) {
+      const tierText = tierNames.length ? tierNames.join(' / ') : '（config.work.models 里没有配档位）';
+      const providerText = providers.length ? providers.join(' / ') : '（ctx.llm 不可用，读不到）';
+      throw new Error(
+        `model「${chosen}」不是已配置的档位（可用档位：${tierText}）；`
+        + `按精确模型 id 使用时必须同时给 provider（可用 provider：${providerText}）`,
+      );
+    }
+    return { tier: '', provider: rawProvider, model: chosen, ...(rawEffort ? { reasoningEffort: rawEffort } : {}) };
+  }
+
+  /** 读可用 provider；返回 null 表示 ctx.llm 不可用（此时跳过所有模型校验）。 */
+  async function modelProviders() {
+    const service = llm();
+    if (!service || typeof service.listProviders !== 'function') return null;
+    try {
+      const list = service.listProviders();
+      return (Array.isArray(list) ? list : []).map((entry) => String(entry?.id || '')).filter(Boolean);
+    } catch (error) {
+      logger(`读取模型 provider 列表失败：${error?.message ?? error}`);
+      return [];
+    }
+  }
+
+  /**
+   * 用 ctx.llm 校验 provider/model/effort 组合；必须在 sc.create() 之前调用，
+   * 非法请求不能留下半个会话。ctx.llm 不可用时由调用方跳过。
+   */
+  async function assertModelAvailable(request, providers = []) {
+    const service = llm();
+    const route = `${request.provider}/${request.model}`;
+    const providerText = providers.length ? providers.join(' / ') : '（无）';
+    if (!providers.includes(request.provider)) {
+      throw new Error(`provider「${request.provider}」当前不可用（模型「${route}」）；可用 provider：${providerText}`);
+    }
+    let models = [];
+    try {
+      models = await service.listModels(request.provider);
+    } catch (error) {
+      throw new Error(`校验模型「${route}」失败：读取该 provider 的模型列表出错（${error?.message ?? error}）`);
+    }
+    const ids = (Array.isArray(models) ? models : []).map((entry) => String(entry?.id || '')).filter(Boolean);
+    if (!ids.includes(request.model)) {
+      const shown = ids.slice(0, 12).join(', ') || '（无）';
+      throw new Error(`模型「${route}」当前不可用；该 provider 下可用模型：${shown}；可用 provider：${providerText}`);
+    }
+    const effort = String(request.reasoningEffort || '');
+    if (!effort) return;
+    if (typeof service.resolveModelInfo !== 'function') {
+      logger('工作会话 reasoningEffort 校验跳过：ctx.llm.resolveModelInfo 不可用');
+      return;
+    }
+    let info = null;
+    try {
+      info = await service.resolveModelInfo(request.provider, request.model);
+    } catch (error) {
+      throw new Error(`校验模型「${route}」失败：读取模型能力出错（${error?.message ?? error}）`);
+    }
+    const efforts = ((info && info.reasoning && Array.isArray(info.reasoning.efforts)) ? info.reasoning.efforts : [])
+      .map((entry) => String(entry?.id || '')).filter(Boolean);
+    if (!efforts.includes(effort)) {
+      throw new Error(`模型「${route}」不支持 reasoningEffort「${effort}」；可用：${efforts.join(', ') || '（该模型不支持思考档位，别传 reasoningEffort）'}`);
+    }
   }
 
   async function ensureWorkspace(cwd) {
@@ -441,6 +552,9 @@ export function createWorkSessionTools({
         task: { type: 'string', description: '任务说明：目录、要做的事、验收标准（最多 8000 字）' },
         cwd: { type: 'string', description: '工作目录绝对路径；省略用 config.work.defaultCwd' },
         title: { type: 'string', description: '会话标题；省略从任务首行提取' },
+        model: { type: 'string', description: '模型档位名：quick=弱模型低思考、deep=强模型高思考（或用 config.work.models 里配的任意档名）；也可直接填精确模型 id，但那时必须同时给 provider。不填则跟随全局默认' },
+        provider: { type: 'string', description: '精确模型 id 的 provider（如 opencode-go）；填档位名时用它覆盖档位里的 provider' },
+        reasoningEffort: { type: 'string', description: '覆盖档位里的思考档位（如 low / high / max；这些模型没有 off）' },
       },
       ['task'],
       async (args, exec) => {
@@ -457,6 +571,19 @@ export function createWorkSessionTools({
           ? readState().items.find((item) => item.callId === callId && item.ownerSessionId === owner)
           : null;
         if (existing) return `工作会话已存在：${existing.id}\n标题：${existing.title}`;
+
+        // 模型参数先解析、先校验：非法请求不能留下半个会话，连目录都不该建。
+        const providers = await modelProviders();
+        const modelRequest = resolveModelRequest(args, {
+          tiers: workModelTiers(),
+          fallback: String(work.defaultModel || ''),
+          providers: providers || [],
+        });
+        if (modelRequest && providers) {
+          await assertModelAvailable(modelRequest, providers);
+        } else if (modelRequest) {
+          logger(`工作会话模型未校验：ctx.llm 不可用（${modelRequest.provider}/${modelRequest.model}）`);
+        }
 
         const cwd = resolveCwd(args.cwd);
         fs.mkdirSync(cwd, { recursive: true });
@@ -477,6 +604,9 @@ export function createWorkSessionTools({
             cwd,
             workspaceId: '',
             preset: String(work.preset || 'onefish-work'),
+            provider: '',
+            model: '',
+            reasoningEffort: '',
             task: task.slice(0, 500),
             createdAt: now(),
             updatedAt: now(),
@@ -506,6 +636,28 @@ export function createWorkSessionTools({
               logger(`工作会话重命名失败 ${sessionId}：${error?.message ?? error}`);
             }
           }
+
+          // 模型在第一步之前生效。只用 agent.model.select()：
+          // sessionController.selectModel 会把选择写进 profile 的 agent-default-model（全局副作用），所以不用它。
+          // 失败不许让任务失败：记录 + 回填到返回值，任务照常 prompt。
+          let appliedModel = null;
+          let modelError = '';
+          if (modelRequest) {
+            try {
+              const agent = agents()?.get?.(sessionId);
+              if (!agent || typeof agent.model?.select !== 'function') throw new Error('agent.model.select 不可用');
+              agent.model.select({
+                provider: modelRequest.provider,
+                model: modelRequest.model,
+                ...(modelRequest.reasoningEffort ? { reasoningEffort: modelRequest.reasoningEffort } : {}),
+              });
+              appliedModel = modelRequest;
+            } catch (error) {
+              modelError = String(error?.message ?? error);
+              logger(`工作会话模型未生效 ${sessionId}：${modelError}`);
+            }
+          }
+
           if (typeof sc.prompt !== 'function') throw new Error('DSH 会话控制器不支持 prompt');
           await sc.prompt({
             sessionId,
@@ -520,10 +672,25 @@ export function createWorkSessionTools({
             item.id = sessionId;
             item.workspaceId = workspaceId;
             item.status = 'running';
+            item.provider = appliedModel?.provider || '';
+            item.model = appliedModel?.model || '';
+            item.reasoningEffort = appliedModel?.reasoningEffort || '';
             item.updatedAt = now();
           });
           logger(`工作会话已创建：${sessionId} @ ${cwd}`);
-          return `已创建工作会话\n会话：${sessionId}\n标题：${title}\n目录：${cwd}\n状态：运行中；完成后会自动通知你`;
+          const modelNote = appliedModel
+            ? `模型：${modelLabel(appliedModel)}${appliedModel.tier ? `（档位 ${appliedModel.tier}）` : ''}`
+            : modelRequest
+              ? `模型：未生效（${modelError}），本次用默认`
+              : '模型：默认';
+          return [
+            '已创建工作会话',
+            `会话：${sessionId}`,
+            `标题：${title}`,
+            `目录：${cwd}`,
+            modelNote,
+            '状态：运行中；完成后会自动通知你',
+          ].join('\n');
         } catch (error) {
           await mutate((state) => {
             const index = state.items.findIndex((row) => row.id === reservationId);
@@ -628,6 +795,7 @@ export function createWorkSessionTools({
           `标题：${item.title}`,
           `目录：${item.cwd}`,
           `状态：${running ? '运行中' : statusLabel(item.status)}`,
+          `模型：${modelLabel(item)}`,
           `最近输出：${clip(text || '（还没有输出）', Number(work.resultMaxChars) || 1200)}`,
           waitReason ? `等待：${waitReason}` : '',
           live ? `状态读取失败：${live}` : '',
@@ -892,6 +1060,6 @@ export function createWorkSessionTools({
     definitions,
     stateFile: file,
     // 测试入口
-    _internal: { readState, writeState, visibleFor, parseMessages },
+    _internal: { readState, writeState, visibleFor, parseMessages, resolveModelRequest, modelLabel },
   };
 }
