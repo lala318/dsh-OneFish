@@ -54,6 +54,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 | commit | 内容 |
 | --- | --- |
+| `1a351b5` | `work_start` 按档位选模型（`config.work.models` 的 quick/deep），走会话级 `agent.model.select()`，不碰全局默认 |
 | `c5cfcfb` | 工作会话隔离补漏：加载时回填存量 worker + 订阅 `tools/change` 增量补摘 MCP（接 `0081e04`），带重入 guard 与记账回滚 |
 | `00754b3` | 把 `【当前时间】` 加进注入前缀表，避免时间戳被当成主人原话写进摘要/记忆 |
 | `da3a28d` | ADR-0009：记录 developer/message 被 DSH 丢弃、上下文改走 agent/pre-step |
@@ -109,7 +110,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **逐 agent 隔离（已实现 2026-12-04）**：`work-sessions.js` 的 `register()` 监听 `agent/created`，对 `onefish-work` 用 `agent.ctx.tools.restrict({ deny })` 摘掉 `mcp__onefish-core__` / `mcp__onefish-bili__` / `mcp__onefish-self-reminder__` 前缀工具和 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`；per-agent try/catch，WeakSet 去重；preset 投影优先、`session.header.agentPreset` 兜底。
 - **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——MCP server 的 instructions 仍会进工作会话的系统提示词，彻底隔离要按 preset 挂 MCP 客户端（未做，见 `docs/work-isolation-gaps.md` 的方案 3）。原先的两个漏口（重载前已存活的会话不补摘、MCP 重连后的新工具名不在 deny 快照里）已于 2026-12-05 修掉，见下一条。
 - **补漏（已实现 2026-12-05，待重载验证）**：`register()` 订阅 `tools/change`，并对 `ctx.agents.list()` 里命中 `onefish-work` 的存量 agent 回填一次（堵「加载前已存活」）；每次只把**新增**的工具名交给 `restrict`（差集，不重发全名单），MCP 重连后新注册的名字由下一次工具事件补摘（堵「新工具漏出」）；`sweeping` 挡住 `restrict` 自己触发的同步重入，先记账再 `restrict`、抛错时回滚这一批以便下次事件重试；非 `onefish-work` 会话连工具清单都不读。机制、源码行号、方案对比与未确认项见 `docs/work-isolation-gaps.md`。
-- **模型选择**：工作会话目前用默认模型；按任务选模型时给 `work_start` 加 `model` / `provider`，走 `sessionController.selectModel`。
+- **模型选择（已实现 2026-12-05，待重载验证）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
 
 ## 5. 不要踩的坑
 
