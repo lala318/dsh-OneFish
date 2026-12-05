@@ -53,6 +53,14 @@ export const DEFAULT_CONFIG = Object.freeze({
     resultMaxChars: 1200,
     waitMaxMs: 90000,
     notifyOwner: true,
+    // 模型档位：work_start 的 model 参数按档位名取一组 { provider, model, reasoningEffort }。
+    // 注意 deepseek-v4.1-flash / glm-5.3-flash 都没有 off 档，最低是 low。
+    models: {
+      quick: { provider: 'opencode-go', model: 'glm-5.3-flash', reasoningEffort: 'low' },
+      deep: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' },
+    },
+    // 空 = 不覆盖，跟随 agent 的全局默认模型（agent-default-model）。
+    defaultModel: '',
   },
 });
 
@@ -60,6 +68,28 @@ function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isInteger(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+const MAX_WORK_MODELS = 8;
+
+/**
+ * 净化 work.models：只保留 provider/model 都是非空字符串的条目（effort 可选），
+ * 非法条目直接丢弃；键名 trim，最多保留 8 个。纯函数，不读文件。
+ */
+function normalizeWorkModels(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (Object.keys(out).length >= MAX_WORK_MODELS) break;
+    const name = String(key ?? '').trim();
+    if (!name || !value || typeof value !== 'object') continue;
+    const provider = typeof value.provider === 'string' ? value.provider.trim() : '';
+    const model = typeof value.model === 'string' ? value.model.trim() : '';
+    if (!provider || !model) continue;
+    const effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : '';
+    out[name] = effort ? { provider, model, reasoningEffort: effort } : { provider, model };
+  }
+  return out;
 }
 
 /** 把任意 JSON 对象归一化成合法 Core 配置；纯函数。 */
@@ -132,6 +162,10 @@ export function normalizeConfig(raw = {}) {
       resultMaxChars: clampInt(source.work?.resultMaxChars, DEFAULT_CONFIG.work.resultMaxChars, 200, 4000),
       waitMaxMs: clampInt(source.work?.waitMaxMs, DEFAULT_CONFIG.work.waitMaxMs, 5000, 90000),
       notifyOwner: source.work?.notifyOwner !== false,
+      models: normalizeWorkModels(source.work?.models ?? DEFAULT_CONFIG.work.models),
+      defaultModel: typeof source.work?.defaultModel === 'string' && source.work.defaultModel.trim()
+        ? source.work.defaultModel.trim()
+        : '',
     },
   };
 }
