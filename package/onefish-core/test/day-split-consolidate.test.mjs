@@ -282,6 +282,46 @@ try {
     );
   }
 
+  // ── 6. 工作段解析失败（工作素材非空但工作段为空）：summaryAt 不能置位 ──
+  {
+    const rig = createRig({
+      messages: [...DAILY_MESSAGES, ...WORK_MESSAGES],
+      complete: (prompt) => {
+        if (prompt.includes('【待分类消息】')) return defaultComplete(prompt);
+        // 两段标题都在，但工作素材非空、工作段为空 → 摘要解析失败
+        return `${DAILY_HEADING}\n- 有新日常\n\n${WORK_HEADING}\n`;
+      },
+    });
+    const { core } = rig;
+    await appendWorkRecord(core);
+    const result = await rig.consolidate();
+    assert.equal(result.incomplete, true);
+    assert.match(result.lastError, /工作素材非空但工作段为空/);
+    assert.equal(result.status, 'pending');
+    assert.equal(result.summaryAt ?? 0, 0, '解析失败不能置 summaryAt');
+    const entry = core.session.status().recent.find((item) => item.day === DAY1);
+    assert.equal(entry.summaryAt ?? 0, 0, '索引里的 summaryAt 也不能置位');
+    assert.equal(core.archive.readSummary(DAY1), null, '解析失败不能写日常摘要');
+    assert.equal(core.workLog.readSummary(DAY1), null, '解析失败不能写工作摘要');
+  }
+
+  // ── 7. 工作摘要落盘失败：summaryAt 不置位、当天 pending ──────────────
+  {
+    const rig = createRig({ messages: [...DAILY_MESSAGES, ...WORK_MESSAGES] });
+    const { core } = rig;
+    await appendWorkRecord(core);
+    core.workLog.writeSummary = () => { throw new Error('模拟工作摘要写失败'); };
+    const result = await rig.consolidate();
+    assert.equal(result.incomplete, true);
+    assert.match(result.lastError, /模拟工作摘要写失败/);
+    assert.equal(result.status, 'pending');
+    assert.equal(result.summaryAt ?? 0, 0, '落盘失败不能置 summaryAt');
+    const entry = core.session.status().recent.find((item) => item.day === DAY1);
+    assert.equal(entry.summaryAt ?? 0, 0, '索引里的 summaryAt 也不能置位');
+    assert.equal(core.archive.readSummary(DAY1), null, '工作摘要失败时日常摘要也不能写');
+    assert.equal(core.workLog.readSummary(DAY1), null, '失败时不能留下工作摘要');
+  }
+
   console.log('✅ 日终分域 + 双段摘要端到端测试通过');
 } finally {
   for (const dir of tempDirs) {
