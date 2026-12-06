@@ -10,6 +10,7 @@ import {
   parseConsolidateOutput,
   validateConsolidateOps,
   applyConsolidateOps,
+  dropWorklogOps,
 } from './memory-consolidate.js';
 
 function safeLimit(value, fallback = 20, max = 100) {
@@ -217,11 +218,15 @@ export function createMemoryService({ store, persona, logger = () => {}, vectorF
   function applyConsolidation({ day = '', ops = null, text = '' } = {}) {
     const s = space();
     const parsed = Array.isArray(ops) ? ops : parseConsolidateOutput(text);
-    const checked = validateConsolidateOps(parsed, { space: s, day });
-    if (!checked.ok) return { ok: false, errors: checked.errors, applied: [], skipped: [] };
+    // 系统条目（worklog:<day>）先摘掉：冲突时跳过，别连带丢掉同批正常 op。
+    const split = dropWorklogOps(parsed);
+    const checked = validateConsolidateOps(split.ops, { space: s, day });
+    if (!checked.ok) {
+      return { ok: false, errors: checked.errors, applied: [], skipped: split.skipped };
+    }
     const result = applyConsolidateOps(s, checked.ops, { day });
     if (result.applied.length) vectorFor(s)?.invalidate();
-    return { ok: true, errors: [], ...result };
+    return { ok: true, errors: [], ...result, skipped: [...split.skipped, ...result.skipped] };
   }
 
   async function consolidate({ day = '', digest = '', events = [], complete = null } = {}) {
