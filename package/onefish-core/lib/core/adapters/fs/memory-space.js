@@ -251,7 +251,12 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
   function activeBlock({ maxChars = 500, limit = 8, now = Date.now() } = {}) {
     // 迁移进来的旧 important 质量参差：先留在空间里可见，但不自动注入；
     // 由主人/整理器决定升 core 或改成 active。
-    const rows = list({ tier: 'active', limit: 0 }).filter((r) => r.space !== 'legacy' && r.meta?.legacyMemoryCard !== true && r.meta?.dormant !== true);
+    // worklog 条目（ADR-0010 §4.2）也不进主动记忆块：工作摘要已经在开机包里
+    // 单独占一行，再渲染一次会挤掉 active 预算；它仍可被 search / 召回命中。
+    const rows = list({ tier: 'active', limit: 0 }).filter((r) => r.space !== 'legacy'
+      && r.meta?.legacyMemoryCard !== true
+      && r.meta?.dormant !== true
+      && r.meta?.worklog !== true);
     const scored = rows.map((r) => ({
       r,
       score: memoryScore(r, { now }) + (r.kind === 'commitment' || r.kind === 'open_loop' ? 0.12 : 0),
