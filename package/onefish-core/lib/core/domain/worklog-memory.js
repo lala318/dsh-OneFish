@@ -1,8 +1,10 @@
 /**
- * 工作摘要 → 一条 active 记忆（ADR-0010 §4.1）。
+ * 工作结论 → 一条 active 记忆（ADR-0010 §4.1）。
  *
- * 纯规则：不调模型、不碰文件。日终把「工作内容摘要」压成 ≤200 字，id 固定
- * `worklog:<day>`，同 id 重复写入就是替换（幂等）；工作记录为空时调用方不写。
+ * 日终先由模型把当天工作记录 + 工作摘要提炼成 3–5 条项目级结论；这里只做纯校验
+ * 与组装：不合规（条数不在 3–5、单条超 60 字、空项）或没有结论时，退回「工作摘要
+ * 规则压缩到 200 字」的降级路径。id 固定 `worklog:<day>`，同 id 重复写入就是替换
+ * （幂等）；工作记录为空时调用方不写。
  *
  * 这条条目是**系统条目**：整理器不 update / forget，主动记忆块也跳过渲染，
  * 只留给 memory_search 与每轮召回命中。口径见 ADR-0010 §4.1 / §4.2 / §4.3。
@@ -10,8 +12,13 @@
 import { summarize } from './work-log.js';
 
 export const WORKLOG_MEMORY_PREFIX = 'worklog:';
-/** 进记忆的字数上限（含结尾的「…」）。 */
+/** 规则压缩兜底的条数上限（含结尾的「…」）。 */
 export const WORKLOG_MEMORY_MAX_CHARS = 200;
+/** 结论条目的正文上限（结论按「；」连接后）。 */
+export const WORKLOG_CONCLUSIONS_MAX_CHARS = 400;
+export const WORKLOG_CONCLUSION_MIN_ITEMS = 3;
+export const WORKLOG_CONCLUSION_MAX_ITEMS = 5;
+export const WORKLOG_CONCLUSION_MAX_CHARS = 60;
 export const WORKLOG_MEMORY_TAGS = Object.freeze(['work', 'worklog']);
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -27,18 +34,47 @@ export function isWorklogMemoryId(id) {
 }
 
 /**
- * 组装可交给 memory.add 的条目；day 非法或压缩后为空时返回 null（调用方跳过）。
+ * 校验并归一化模型输出的结论列表；不合格返回 null（调用方降级为规则压缩）。
  *
- * 文本压缩复用工作记录的规则：去掉 `- ` 等列表符号、空行丢弃、行间并成「；」，
- * 超过 200 字截断并加「…」。
+ * - 必须正好 3–5 条；
+ * - 每条非空、≤60 字（内部换行/连续空白并成一个空格）；
+ * - 连接后 ≤400 字。
  *
- * @param {{day?: string, text?: string}} input
+ * @param {unknown} items
+ * @returns {string[]|null}
+ */
+export function normalizeWorkConclusions(items, {
+  min = WORKLOG_CONCLUSION_MIN_ITEMS,
+  max = WORKLOG_CONCLUSION_MAX_ITEMS,
+  maxChars = WORKLOG_CONCLUSION_MAX_CHARS,
+} = {}) {
+  if (!Array.isArray(items)) return null;
+  const out = [];
+  for (const item of items) {
+    if (typeof item !== 'string') return null;
+    const text = item.replace(/\s+/g, ' ').trim();
+    if (!text || text.length > maxChars) return null;
+    out.push(text);
+  }
+  if (out.length < min || out.length > max) return null;
+  if (out.join('；').length > WORKLOG_CONCLUSIONS_MAX_CHARS) return null;
+  return out;
+}
+
+/**
+ * 组装可交给 memory.add 的条目；day 非法或正文为空时返回 null（调用方跳过）。
+ *
+ * @param {{day?: string, text?: string, conclusions?: string[]|null}} input
+ *   `conclusions` 为提炼出的 3–5 条结论；不合格或缺省时退回 `text` 的规则压缩。
  * @returns {object|null}
  */
-export function buildWorklogMemory({ day = '', text = '' } = {}) {
+export function buildWorklogMemory({ day = '', text = '', conclusions = null } = {}) {
   const logicalDay = String(day ?? '').trim();
   if (!DAY_RE.test(logicalDay)) return null;
-  const body = summarize(text, WORKLOG_MEMORY_MAX_CHARS);
+  const valid = normalizeWorkConclusions(conclusions);
+  const body = valid
+    ? valid.join('；').slice(0, WORKLOG_CONCLUSIONS_MAX_CHARS)
+    : summarize(text, WORKLOG_MEMORY_MAX_CHARS);
   if (!body) return null;
   return {
     id: worklogMemoryId(logicalDay),
