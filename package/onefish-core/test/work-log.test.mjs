@@ -24,6 +24,7 @@ import {
 import {
   createWorkSessionTools,
   createGitProbe,
+  createGitHeadProbe,
   probeGit,
   probeGitHead,
 } from '../lib/work-sessions.js';
@@ -278,6 +279,89 @@ try {
     assert.equal(readJsonl(log.logDir, DAY5).filter((row) => row.id === 'wl_same').length, 1);
   }
 
+  // ── 3b. append 串行化：注入异步 appendFile，观察开始/结束顺序 ─────────
+  {
+    // 假 appendFile：真落盘（等价 appendFileSync 的效果），完成时机由测试手动放行。
+    // 开始/结束都记进 events，用来断言队列严格串行。
+    const makeAsyncAppendFile = (events, pending) => (file, text) => {
+      const id = JSON.parse(text).id;
+      events.push(`start:${id}`);
+      fs.appendFileSync(file, text, 'utf8');
+      return new Promise((resolve) => {
+        pending.push(() => {
+          events.push(`end:${id}`);
+          resolve();
+        });
+      });
+    };
+    const releaseOne = (pending) => {
+      const release = pending.shift();
+      assert.ok(release, '没有待放行的写操作');
+      release();
+    };
+    const base = { day: DAY5, at: FIXED_NOW, sessionId: 's1', turn: 1, status: 'done' };
+
+    // 不同 id 并发：第二条必须等第一条 resolve 后才开始
+    const events = [];
+    const pending = [];
+    const log = createWorkLog({
+      paths: { home: path.join(temp, 'append-serial') },
+      now: () => FIXED_NOW,
+      rolloverHour: 4,
+      appendFile: makeAsyncAppendFile(events, pending),
+    });
+    const first = log.append({ ...base, id: 'wl_serial_a', summary: '串行一' });
+    const second = log.append({ ...base, id: 'wl_serial_b', summary: '串行二' });
+    await Promise.resolve();
+    assert.deepEqual(events, ['start:wl_serial_a'], '第一条排到队首并开始写');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ['start:wl_serial_a'], '第一条未完成前，第二条不能开始写');
+    releaseOne(pending);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      events,
+      ['start:wl_serial_a', 'end:wl_serial_a', 'start:wl_serial_b'],
+      '第一条 resolve 之后第二条才开始写',
+    );
+    releaseOne(pending);
+    await Promise.all([first, second]);
+    assert.deepEqual(events, [
+      'start:wl_serial_a',
+      'end:wl_serial_a',
+      'start:wl_serial_b',
+      'end:wl_serial_b',
+    ], '两条不同 id 的 append 严格串行');
+    assert.deepEqual(
+      readJsonl(log.logDir, DAY5).map((row) => row.id),
+      ['wl_serial_a', 'wl_serial_b'],
+      '落盘顺序与开始顺序一致',
+    );
+
+    // 同 id 并发：第二次排在第一次之后，看到 id 已存在直接跳过
+    const sameEvents = [];
+    const samePending = [];
+    const sameLog = createWorkLog({
+      paths: { home: path.join(temp, 'append-serial-same') },
+      now: () => FIXED_NOW,
+      rolloverHour: 4,
+      appendFile: makeAsyncAppendFile(sameEvents, samePending),
+    });
+    const sameFirst = sameLog.append({ ...base, id: 'wl_same_serial', sessionId: 's9', summary: '首次' });
+    const sameSecond = sameLog.append({ ...base, id: 'wl_same_serial', sessionId: 's9', summary: '第二次' });
+    await Promise.resolve();
+    assert.deepEqual(sameEvents, ['start:wl_same_serial'], '同 id 的第一条先写');
+    releaseOne(samePending);
+    const [r1, r2] = await Promise.all([sameFirst, sameSecond]);
+    assert.equal(r1.skipped, false);
+    assert.equal(r2.skipped, true, '同 id 并发的第二条应看到第一条已落盘并跳过');
+    assert.deepEqual(sameEvents, ['start:wl_same_serial', 'end:wl_same_serial'], '同 id 只进一次写文件');
+    assert.equal(
+      readJsonl(sameLog.logDir, DAY5).filter((row) => row.id === 'wl_same_serial').length,
+      1,
+      '同 id 并发只落一条',
+    );
+  }
+
   // ── 4. read：过滤 / full / limit / 扫描顺序 ───────────────────────────
   {
     const home = path.join(temp, 'read');
@@ -363,22 +447,46 @@ try {
   {
     const notRepo = path.join(temp, 'not-a-repo');
     fs.mkdirSync(notRepo, { recursive: true });
-    const degraded = await probeGit(notRepo, '');
-    assert.equal(degraded.root, '');
-    assert.equal(degraded.name, path.basename(notRepo), '非 git 用 cwd 的 basename');
-    assert.deepEqual(degraded.files, []);
-    assert.deepEqual(degraded.commits, []);
+    const emptyDegraded = { root: '', name: path.basename(notRepo), files: [], commits: [] };
 
-    const failing = createGitProbe({
-      execFile: (file, args, options, callback) => callback(new Error('git timeout')),
-    });
-    const failed = await failing(notRepo, 'head123');
-    assert.deepEqual(failed, {
-      root: '',
-      name: path.basename(notRepo),
-      files: [],
-      commits: [],
-    }, '探测失败必须静默降级为空且不抛');
+    /**
+     * 探测失败必须是 resolve 降级，不是 throw。
+     *
+     * 用 try/catch 把「降级被改成抛错」变成断言失败：否则 await 直接 reject，
+     * 测试进程只留下未捕获异常栈，分不清是断言失败还是测试自己崩了。
+     */
+    async function assertDegrades(label, promise, expected) {
+      let value;
+      try {
+        value = await promise;
+      } catch (error) {
+        assert.fail(`${label}：探测应静默降级，实际抛错 ${error?.message ?? error}`);
+      }
+      assert.deepEqual(value, expected, `${label}：降级结果`);
+    }
+
+    await assertDegrades(
+      'execFile 回调报错',
+      createGitProbe({ execFile: (file, args, options, callback) => callback(new Error('git timeout')) })(notRepo, 'head123'),
+      emptyDegraded,
+    );
+    await assertDegrades(
+      'execFile 同步抛错',
+      createGitProbe({ execFile: () => { throw new Error('git missing'); } })(notRepo, 'head123'),
+      emptyDegraded,
+    );
+    await assertDegrades(
+      'HEAD 探测回调报错',
+      createGitHeadProbe({ execFile: (file, args, options, callback) => callback(new Error('git missing')) })(notRepo),
+      '',
+    );
+    await assertDegrades(
+      'HEAD 探测 execFile 同步抛错',
+      createGitHeadProbe({ execFile: () => { throw new Error('git missing'); } })(notRepo),
+      '',
+    );
+    await assertDegrades('非 git 目录', probeGit(notRepo, ''), emptyDegraded);
+    await assertDegrades('非 git 目录 HEAD', probeGitHead(notRepo), '');
 
     const fake = createGitProbe({
       execFile: (file, args, options, callback) => {
@@ -399,8 +507,6 @@ try {
     const noHead = await fake('C:/repo/sub', '');
     assert.deepEqual(noHead.files, ['a.js', 'dir/b.md'], '没有 headBefore 时只收 git status');
     assert.deepEqual(noHead.commits, []);
-
-    assert.equal(await probeGitHead(notRepo), '', 'work_start 的 HEAD 探测失败返回空串');
   }
 
   // ── 7. work_start 记 headBefore（失败不阻断建会话）────────────────────
@@ -553,10 +659,13 @@ try {
   assert.match(listed, /2026-12-06 \| OneFish \| Work · 补工作记录测试 \| done \| - \| files:1 commits:1 \|/);
   assert.match(listed, /补记：a\.js 已验证/);
   assert.doesNotMatch(listed, /open:/, '非 full 不附 openItems');
+  assert.ok(listed.includes(`${'长'.repeat(119)}…`), '非 full 的 manual 摘要只给 120 字预览');
+  assert.equal(listed.includes(longNoteText), false, '非 full 不返回完整 manual 正文');
 
   const full = await h.definitions.get('work_log').execute({ day: DAY6, full: true }, h.exec());
   assert.match(full, /open:真实宿主验证一次/);
   assert.match(full, /open:真机复验/);
+  assert.ok(full.includes(longNoteText), 'full=true 应完整返回 manual 的 1100 字 summary（不再 500 截断）');
 
   const empty = await h.definitions.get('work_log').execute({ day: '2020-01-01' }, h.exec());
   assert.match(empty, /没有匹配的工作记录/);
