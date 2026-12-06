@@ -21,6 +21,7 @@ import { createMemoryService } from './application/memory.js';
 import { createSessionService } from './application/session.js';
 import { createDayClassifier } from './application/classify.js';
 import { createDaySummarizer } from './application/day-summary.js';
+import { createWorkConclusionExtractor } from './application/work-conclusions.js';
 import { createArchiveService } from './adapters/fs/archive.js';
 import { createWorkLog } from './adapters/fs/work-log.js';
 import { createComponentStore } from './adapters/fs/component-store.js';
@@ -104,6 +105,10 @@ export function createCore({
     dayClassifier,
     daySummarizer: typeof memoryComplete === 'function'
       ? createDaySummarizer({ complete: memoryComplete, maxChars: config.digestMaxChars, logger })
+      : null,
+    // 日终第 3 次调用：工作记录 + 工作摘要 → 3–5 条项目级结论（ADR-0010 §3.5 / §4.1）。
+    workConclusionExtractor: typeof memoryComplete === 'function'
+      ? createWorkConclusionExtractor({ complete: memoryComplete, logger })
       : null,
     config,
     logger,

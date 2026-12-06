@@ -21,9 +21,11 @@ import {
   applyConsolidateOps,
 } from '../lib/core/application/memory-consolidate.js';
 import {
+  WORKLOG_CONCLUSIONS_MAX_CHARS,
   WORKLOG_MEMORY_MAX_CHARS,
   buildWorklogMemory,
 } from '../lib/core/domain/worklog-memory.js';
+import { CONCLUSION_PROMPT_MARKER } from '../lib/core/application/work-conclusions.js';
 
 const DAY1 = '2026-12-06';
 const DAY2 = '2026-12-07';
@@ -31,6 +33,7 @@ const DAY1_TIME = new Date(2026, 11, 6, 12, 0, 0, 0).getTime();
 const DAY2_TIME = new Date(2026, 11, 7, 12, 0, 0, 0).getTime();
 const WORK_TITLE = 'Work · 补工作记忆';
 const WORK_SUMMARY = 'OneFish 补了工作摘要记忆，测试通过';
+const CONCLUSIONS = ['补了工作摘要记忆', '测试统一用 npm', '工作记录已落盘'];
 const tempDirs = [];
 
 const DAILY_MESSAGES = [
@@ -53,7 +56,7 @@ function isWorkText(text) {
   return /OneFish|abc123|Work ·|commit|测试通过/.test(String(text));
 }
 
-/** 默认假模型：分类按关键词；摘要固定两段。 */
+/** 默认假模型：分类按关键词；摘要固定两段；结论提炼返回 3 条。 */
 function defaultComplete(prompt) {
   const text = String(prompt);
   if (text.includes('【待分类消息】')) {
@@ -63,6 +66,9 @@ function defaultComplete(prompt) {
         kind: isWorkText(line.text) ? 'work' : 'daily',
       })),
     });
+  }
+  if (text.includes(CONCLUSION_PROMPT_MARKER)) {
+    return JSON.stringify({ conclusions: CONCLUSIONS });
   }
   return `${DAILY_HEADING}\n- 主人今天有点累，想早点睡\n\n${WORK_HEADING}\n- ${WORK_SUMMARY}`;
 }
@@ -247,7 +253,7 @@ try {
     assert.equal(space.get(`worklog:${DAY1}`).text, '工作摘要原文');
   });
 
-  await test('日终写入 worklog:<day> 记忆条目，字段与 200 字口径正确', async () => {
+  await test('日终写入 worklog:<day> 记忆条目，字段与结论口径正确', async () => {
     const rig = createRig({ messages: [...DAILY_MESSAGES, ...WORK_MESSAGES] });
     const { core } = rig;
     await appendWorkRecord(core);
@@ -265,8 +271,8 @@ try {
     assert.deepEqual(entry.sourceDays, [DAY1]);
     assert.deepEqual(entry.meta, { worklog: true, day: DAY1, source: 'work-log' });
     assert.equal(entry.by, 'agent');
-    assert.equal(entry.text, WORK_SUMMARY, '文本由工作摘要规则压缩');
-    assert.ok(entry.text.length <= WORKLOG_MEMORY_MAX_CHARS);
+    assert.equal(entry.text, CONCLUSIONS.join('；'), '文本由结论按「；」连接');
+    assert.ok(entry.text.length <= WORKLOG_CONCLUSIONS_MAX_CHARS);
     assert.doesNotMatch(entry.text, /^- |\n/);
 
     // 同 id 重复写入是替换：force 重跑会重写摘要，记忆条目跟着刷新，仍只有一条。
@@ -283,7 +289,7 @@ try {
     assert.equal(addCalls, 1, 'force 重跑应刷新记忆条目');
     const rows = core.memory.list({ tier: 'active', limit: 100 }).filter((row) => row.id === `worklog:${DAY1}`);
     assert.equal(rows.length, 1, 'worklog 条目不能重复');
-    assert.equal(rows[0].text, WORK_SUMMARY);
+    assert.equal(rows[0].text, CONCLUSIONS.join('；'));
   });
 
   await test('当天没有工作记录不写 worklog 条目', async () => {

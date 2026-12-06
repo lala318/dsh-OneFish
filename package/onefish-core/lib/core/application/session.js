@@ -33,6 +33,7 @@ export function createSessionService({
   memoryAdd = null,
   dayClassifier = null,
   daySummarizer = null,
+  workConclusionExtractor = null,
   config = DEFAULT_CONFIG,
   logger = () => {},
   now = () => Date.now(),
@@ -441,7 +442,7 @@ export function createSessionService({
   }
 
   /**
-   * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要 → 工作记忆条目。
+   * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要 → 结论提炼 → 工作记忆条目。
    *
    * 关键约束：`consolidated` 只能最后写。派生步骤各自用时间戳记账，失败就把整天
    * 退回 pending，交给 runPending 重试；已经在旧版本里被标成 consolidated 的天，
@@ -597,16 +598,39 @@ export function createSessionService({
         }
       }
 
-      // 工作摘要压成一条 ≤200 字的 active 记忆（ADR-0010 §4.1）：id 固定
-      // worklog:<day>，同 id 重复写入是替换。当天没有工作记录就不写；
-      // force 重跑会重写摘要，这里跟着刷新条目。条目写入失败只让当天 pending，
-      // 下次重跑时摘要已 summaryAt、不再重写，只补这一条（ADR §3.6）。
+      // 工作记忆条目（ADR-0010 §4.1）：先把当天工作摘要提炼成 3–5 条项目级结论
+      // （§3.5 第 3 次调用，位置在摘要成功之后、写条目前）；提炼失败或输出不合格
+      // 只降级成「工作摘要规则压缩到 200 字」，不进 failures、不让当天 pending。
+      // 条目 id 固定 worklog:<day>，同 id 重复写入是替换；当天没有工作记录就不写。
+      // 条目写入失败只让当天 pending，下次重跑时摘要已 summaryAt、不再重写，只补
+      // 这一条（ADR §3.6）；force 重跑会重写摘要，这里跟着刷新条目。
       if (!classificationFailed && memoryAdd && workRecords.length && updated.summaryAt) {
+        let workSummary = null;
         try {
-          const workSummary = workLog && typeof workLog.readSummary === 'function'
+          workSummary = workLog && typeof workLog.readSummary === 'function'
             ? workLog.readSummary(day)
             : null;
-          const entry = workSummary?.text ? buildWorklogMemory({ day, text: workSummary.text }) : null;
+        } catch (error) {
+          logger(`工作摘要读取失败 ${day}：${error?.message ?? error}`);
+          workSummary = null;
+        }
+        let workConclusions = [];
+        if (workSummary?.text && workConclusionExtractor) {
+          try {
+            workConclusions = await workConclusionExtractor.extract({
+              day,
+              records: workRecords,
+              workSummary: workSummary.text,
+            });
+          } catch (error) {
+            logger(`工作结论提炼降级 ${day}：${error?.message ?? error}`);
+            workConclusions = [];
+          }
+        }
+        try {
+          const entry = workSummary?.text
+            ? buildWorklogMemory({ day, text: workSummary.text, conclusions: workConclusions })
+            : null;
           if (entry) {
             memoryAdd(entry);
             updated = patch({ workMemoryAt: now() }) || updated;
