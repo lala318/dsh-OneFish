@@ -21,6 +21,7 @@ import { createMemoryService } from './application/memory.js';
 import { createSessionService } from './application/session.js';
 import { createDaySummarizer } from './application/day-summary.js';
 import { createArchiveService } from './adapters/fs/archive.js';
+import { createWorkLog } from './adapters/fs/work-log.js';
 import { createComponentStore } from './adapters/fs/component-store.js';
 import { createIdleStore } from './adapters/fs/idle-store.js';
 import { createBootPackService } from './application/boot-pack.js';
@@ -70,6 +71,12 @@ export function createCore({
     }),
   });
   const archive = createArchiveService({ paths, logger });
+  const workLog = createWorkLog({
+    paths,
+    logger,
+    now,
+    rolloverHour: config.rolloverHour,
+  });
   const bootPack = createBootPackService({ persona, memory, archive, config, now });
   const recall = createRecallService({ memory, config, logger });
   // 预热 embedding：第一次向量检索要加载本地模型，放到后台，别等第一轮召回时才卡。
@@ -151,7 +158,7 @@ export function createCore({
     try { logger(line); } catch {}
   }
 
-  return { paths, config, persona, memory, session, archive, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
+  return { paths, config, persona, memory, session, archive, workLog, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
 }
 
 export { createCorePaths, resolveCoreHome } from './adapters/fs/paths.js';
