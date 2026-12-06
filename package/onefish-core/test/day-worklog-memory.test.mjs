@@ -269,9 +269,18 @@ try {
     assert.ok(entry.text.length <= WORKLOG_MEMORY_MAX_CHARS);
     assert.doesNotMatch(entry.text, /^- |\n/);
 
-    // 同 id 重复写入是替换：force 重跑后仍只有一条。
-    const forced = await core.session.consolidateDay(DAY1, { force: true });
+    // 同 id 重复写入是替换：force 重跑会重写摘要，记忆条目跟着刷新，仍只有一条。
+    let addCalls = 0;
+    const originalAdd = core.memory.add;
+    core.memory.add = (input) => { addCalls += 1; return originalAdd(input); };
+    let forced;
+    try {
+      forced = await core.session.consolidateDay(DAY1, { force: true });
+    } finally {
+      core.memory.add = originalAdd;
+    }
     assert.equal(forced.status, 'consolidated');
+    assert.equal(addCalls, 1, 'force 重跑应刷新记忆条目');
     const rows = core.memory.list({ tier: 'active', limit: 100 }).filter((row) => row.id === `worklog:${DAY1}`);
     assert.equal(rows.length, 1, 'worklog 条目不能重复');
     assert.equal(rows[0].text, WORK_SUMMARY);
