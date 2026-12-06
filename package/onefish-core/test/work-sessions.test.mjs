@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createWorkSessionTools } from '../lib/work-sessions.js';
+import { createWorkLog } from '../lib/core/adapters/fs/work-log.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-work-sessions-'));
 const stateDir = path.join(temp, 'state');
@@ -270,6 +271,79 @@ try {
   assert.equal(when({ agent: { session: { preset: 'onefish-core' } } }), true);
   assert.equal(when({ agent: { session: { preset: 'onefish-work' } } }), false);
   assert.equal(when({ agent: { session: { preset: 'standard' } } }), false);
+  const whenOfMain = (name) => registered.find((row) => row.definition.name === name).options.when;
+  for (const name of ['work_log', 'work_log_note']) {
+    assert.equal(
+      whenOfMain(name)({ agent: { session: { preset: 'onefish-core' } } }),
+      true,
+      `enabled=true 时 ${name} 应可见`,
+    );
+  }
+
+  // config.work.enabled=false：只读的 work_log 仍对主会话可见且能调，work_log_note 等跟着 work_* 隐藏
+  {
+    const offRegistered = [];
+    const offCore = {
+      ...core,
+      config: { ...core.config, work: { ...core.config.work, enabled: false } },
+    };
+    const offCtx = {
+      get: ctx.get,
+      // 独立监听表：不能覆盖主 service 的 agent/created 处理器
+      on() { return () => {}; },
+      tools: {
+        register(definition, options) {
+          offRegistered.push({ definition, options });
+          return () => {};
+        },
+      },
+    };
+    const offService = createWorkSessionTools({
+      core: offCore,
+      ctx: offCtx,
+      sessionController,
+      workspaceRegistry,
+      headProbe: async () => '',
+      logger: () => {},
+    });
+    offService.register();
+    const whenOf = (name) => offRegistered.find((row) => row.definition.name === name).options.when;
+    const mainSession = { agent: { session: { preset: 'onefish-core' } } };
+    assert.equal(whenOf('work_log')(mainSession), true, 'enabled=false 时 work_log 仍可见');
+    for (const name of ['work_log_note', 'work_start', 'work_read', 'work_send', 'work_status', 'work_stop', 'session_list']) {
+      assert.equal(whenOf(name)(mainSession), false, `enabled=false 时 ${name} 不可见`);
+    }
+    assert.equal(
+      whenOf('work_log')({ agent: { session: { preset: 'onefish-work' } } }),
+      false,
+      'work_log 仍只对主会话可见',
+    );
+
+    // 可见之外还要真能读：历史记录照常查得出来
+    const offLog = createWorkLog({
+      paths: { home: path.join(temp, 'off-log') },
+      now: () => new Date(2026, 11, 6, 12, 0, 0, 0).getTime(),
+      rolloverHour: 4,
+    });
+    await offLog.append({
+      id: 'wl_off_1',
+      day: '2026-12-06',
+      at: new Date(2026, 11, 6, 12, 0, 0, 0).getTime(),
+      sessionId: 's-off',
+      turn: 1,
+      title: 'Work · 关开关前的历史',
+      status: 'done',
+      summary: '历史记录仍可读',
+    });
+    offCore.workLog = offLog;
+    const offDefinitions = new Map(offService.definitions.map((definition) => [definition.name, definition]));
+    const listed = await offDefinitions.get('work_log').execute(
+      { day: '2026-12-06' },
+      { agent: { session: { id: 'owner-1', preset: 'onefish-core' } }, callId: 'off-log' },
+    );
+    assert.match(listed, /关开关前的历史/, 'enabled=false 时 work_log 应能读到历史记录');
+    assert.match(listed, /历史记录仍可读/);
+  }
 
   // 逐 agent 隔离：onefish-work 摘三组 MCP 工具 + 三个通用资源工具，不碰 read
   const agentCreated = listeners.get('agent/created');

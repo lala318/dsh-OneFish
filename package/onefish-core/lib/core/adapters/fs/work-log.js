@@ -19,7 +19,7 @@ import {
 
 export { WORK_LOG_LIMITS, extractOpenItems, matchesFilter, normalizeRecord, summarize };
 
-/** 非 full 查询时摘要的展示上限（全文仍以 500 字存盘，full=true 可看）。 */
+/** 非 full 查询时摘要的展示上限（全文按来源上限存盘：auto 500 / manual 1200，full=true 可看）。 */
 const PREVIEW_SUMMARY_CHARS = 120;
 
 function ensureDir(dir) {

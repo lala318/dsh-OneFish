@@ -8,6 +8,8 @@ import { dayKeyOf, DEFAULT_ROLLOVER_HOUR } from './day.js';
 /** ADR-0010 §1 的硬上限；超限按规则截断，不抛错。 */
 export const WORK_LOG_LIMITS = Object.freeze({
   summary: 500,
+  /** 人工补记（source=manual）的摘要上限；与 work_log_note 的 text 校验（1200）对齐，不静默砍半。 */
+  summaryManual: 1200,
   task: 500,
   files: 50,
   commits: 20,
@@ -120,6 +122,9 @@ export function normalizeRecord(raw = {}, { now = Date.now(), rolloverHour = DEF
   const project = source.project && typeof source.project === 'object' ? source.project : {};
   const model = source.model && typeof source.model === 'object' ? source.model : {};
   const statusText = str(source.status).toLowerCase();
+  // 人工补记的正文按 1200 存（工作 note 的入参上限），自动记录仍按 500 压。
+  const recordSource = source.source === 'manual' ? 'manual' : 'auto';
+  const summaryLimit = recordSource === 'manual' ? WORK_LOG_LIMITS.summaryManual : WORK_LOG_LIMITS.summary;
   return {
     id,
     at,
@@ -143,7 +148,7 @@ export function normalizeRecord(raw = {}, { now = Date.now(), rolloverHour = DEF
     ownerSessionId: str(source.ownerSessionId),
     files: stringList(source.files, { maxItems: WORK_LOG_LIMITS.files, dedupe: true }),
     commits: stringList(source.commits, { maxItems: WORK_LOG_LIMITS.commits, dedupe: true }),
-    summary: summarize(source.summary, WORK_LOG_LIMITS.summary),
+    summary: summarize(source.summary, summaryLimit),
     openItems: stringList(source.openItems, {
       maxItems: WORK_LOG_LIMITS.openItems,
       maxChars: WORK_LOG_LIMITS.openItemChars,
@@ -155,7 +160,7 @@ export function normalizeRecord(raw = {}, { now = Date.now(), rolloverHour = DEF
       dedupe: true,
     }),
     resultPath: str(source.resultPath),
-    source: source.source === 'manual' ? 'manual' : 'auto',
+    source: recordSource,
   };
 }
 

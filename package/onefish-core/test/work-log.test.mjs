@@ -170,7 +170,7 @@ try {
       ownerSessionId: 'owner-1',
       files: Array.from({ length: 60 }, (_, i) => `f${i}.js`),
       commits: Array.from({ length: 25 }, (_, i) => `c${i}`),
-      summary: 'b'.repeat(600),
+      summary: 'b'.repeat(1500),
       openItems: Array.from({ length: 8 }, (_, i) => `item-${i}-${'x'.repeat(300)}`),
       tags: Array.from({ length: 10 }, (_, i) => `tag${i}-${'y'.repeat(30)}`),
       resultPath: 'C:/results/1.txt',
@@ -189,7 +189,9 @@ try {
     assert.deepEqual(Object.keys(rich.project).sort(), ['name', 'root', 'cwd'].sort());
     assert.deepEqual(Object.keys(rich.model).sort(), ['tier', 'provider', 'model', 'reasoningEffort'].sort());
     assert.equal(rich.task.length, WORK_LOG_LIMITS.task);
-    assert.equal(rich.summary.length, WORK_LOG_LIMITS.summary);
+    assert.equal(rich.summary.length, WORK_LOG_LIMITS.summaryManual, 'manual 记录摘要上限按 1200 截');
+    assert.ok(rich.summary.endsWith('…'));
+    assert.equal(WORK_LOG_LIMITS.summaryManual, 1200, '与 work_log_note 的 text 校验对齐');
     assert.equal(rich.files.length, WORK_LOG_LIMITS.files);
     assert.equal(rich.commits.length, WORK_LOG_LIMITS.commits);
     assert.equal(rich.openItems.length, WORK_LOG_LIMITS.openItems);
@@ -197,6 +199,14 @@ try {
     assert.equal(rich.tags.length, WORK_LOG_LIMITS.tags);
     assert.ok(rich.tags.every((tag) => tag.length <= WORK_LOG_LIMITS.tagChars));
     assert.equal(rich.source, 'manual');
+
+    // auto 记录仍按 500 截；manual 在 1200 以内原样保留
+    const autoRich = normalizeRecord({ summary: 'b'.repeat(600) }, { now: () => FIXED_NOW, rolloverHour: 4 });
+    assert.equal(autoRich.summary.length, WORK_LOG_LIMITS.summary, 'auto 记录摘要仍是 500');
+    assert.equal(autoRich.source, 'auto');
+    const noteText = 'n'.repeat(WORK_LOG_LIMITS.summaryManual);
+    const manualFull = normalizeRecord({ source: 'manual', summary: noteText }, { now: () => FIXED_NOW, rolloverHour: 4 });
+    assert.equal(manualFull.summary, noteText, '1200 以内的 manual 正文完整保留');
 
     const minimal = normalizeRecord({}, { now: () => FIXED_NOW, rolloverHour: 4 });
     assert.equal(minimal.day, DAY6, '缺 day 时按写入时刻的逻辑日补');
@@ -528,6 +538,16 @@ try {
   assert.deepEqual(manual.commits, []);
   assert.deepEqual(manual.openItems, ['真机复验']);
   assert.deepEqual(manual.tags, ['tests']);
+
+  // manual 正文 ≤1200 应完整存进 summary，不被 500 砍半
+  const longNoteText = '长'.repeat(1100);
+  await h.definitions.get('work_log_note').execute({ text: longNoteText }, h.exec());
+  const rowsLong = await waitFor(
+    () => readJsonl(log.logDir, DAY6).find((row) => row.summary === longNoteText),
+    '长 manual 记录',
+  );
+  assert.equal(rowsLong.summary.length, 1100, 'manual 记录不按 500 截断');
+  assert.equal(rowsLong.source, 'manual');
 
   const listed = await h.definitions.get('work_log').execute({ day: DAY6 }, h.exec());
   assert.match(listed, /2026-12-06 \| OneFish \| Work · 补工作记录测试 \| done \| - \| files:1 commits:1 \|/);
