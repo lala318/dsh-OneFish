@@ -57,7 +57,7 @@
   "ownerSessionId": "…",                  // 出处，只作出处，不参与鉴权
   "files": ["package/onefish-core/lib/work-sessions.js"],
   "commits": ["00c2763"],
-  "summary": "补管理权测试，3 条断言…",     // 规则截断，默认 500 字
+  "summary": "补管理权测试，3 条断言…",     // 规则截断，auto 500 字 / manual 1200 字
   "openItems": ["真实宿主验证：跨日 current() 取值"],
   "tags": ["OneFish", "done", "tests"],
   "resultPath": "…/state/work-results/session-abc-3.txt",
@@ -84,7 +84,7 @@
 
 - **id / 幂等**：自动记录 `wl_<day>_<sessionId>_<turn>`；同 day 文件里已有同 id 就跳过，**首次写入为准**，不重写历史行。`turn` 未知时记 0，id 末段用 `x`。`work_log_note` 用 `wl_<day>_manual_<uuid>`，永不复用自动 id；
 - **append 语义**：只追加，不读改写整个文件；两个 worker 同时结束就是两行，互不覆盖。重复 `turn/end` 由 `finalizeSession` 的 `notifying` 去重兜第一层，id 去重兜第二层；
-- **上限**：`summary` 500 字、`task` 500 字、`files` 50 条、`commits` 20 条、`openItems` 5 条（每条 200 字）、`tags` 8 个（每个 20 字）；超限按规则截断，不抛错；
+- **上限**：`summary` 默认 500 字（**auto 记录 500 字；manual 记录——即 `work_log_note` 写入——1200 字**，与该工具 `text` 的入参上限对齐，不静默砍半）、`task` 500 字、`files` 50 条、`commits` 20 条、`openItems` 5 条（每条 200 字）、`tags` 8 个（每个 20 字）；超限按规则截断，不抛错；
 - **不存全文**：全文已经在 `state/work-results/<sessionId>-<turn>.txt`，记录只存 `resultPath` 指针 + 摘要，避免两处各存一份；
 - **不放 `work-sessions.json`**：那是状态，会随 `work_stop`/归档被裁掉；工作记录是历史，生命周期不同。
 
