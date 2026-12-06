@@ -2,13 +2,16 @@
  * 每日开机包：新日会话的显式上下文。
  *
  * 只拼文本，不写会话；由宿主通过 DSH developer/message 注入到日会话。
- * 内容优先级：核心记忆 → 人格卡 → 主动记忆 → 昨日摘要 → 昨日工作 → 近期档案 → 使用说明。
+ * 内容优先级：核心记忆 → 人格卡 → 主动记忆 → 昨日摘要 → 近期工作 → 近期档案 → 使用说明。
  */
 import { shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { usableMessages } from '../domain/day-messages.js';
 
-const WORK_LINE_MAX_CHARS = 80;
+const RECENT_WORK_DAYS = 7;
+const RECENT_WORK_MAX_CHARS = 250;
+const WORK_TITLE_MAX_CHARS = 60;
+const RECENT_WORK_HEADING = '【近期工作】';
 
 function truncate(text, max) {
   const value = String(text || '').trim();
@@ -70,26 +73,18 @@ export function distillDay(messages = [], { maxChars = 1200, skipPrefixes = [] }
 }
 
 /**
- * 【昨日工作】一行（ADR-0010 §4.2）。
+ * 一天工作记录的计数摘要（ADR-0010 §4.2）。
  *
- * 数据源只有 work/log/<day>.jsonl 的记录，不读工作摘要全文。
- *
- * 计数口径：**一条记录 = 一个 worker 的一个 turn**，所以先按 sessionId 归并成
- * worker，每个 worker 只算一个，状态 / 标题取该 worker 最新 turn（at 最大）的；
- * 三个桶只统计归并后的 worker（其余状态按 failed 计，与 finalizeSession 的映射
- * 一致）。`source === 'manual'` 或没有 sessionId 的记录不是 worker，不进三个桶，
- * 单列 `+ manual m`；m 为 0 时这段不出现。
- *
- * 整行 ≤maxChars，超长截断加「…」；没有任何记录时返回空串，调用方一个块都不 push。
+ * 计数口径：**一条记录 = 一个 worker 的一个 turn**，先按 sessionId 归并成 worker，
+ * 每个 worker 只算一个，状态 / 标题取该 worker 最新 turn（at 最大）的；三个桶只
+ * 统计归并后的 worker（其余状态按 failed 计，与 finalizeSession 的映射一致）。
+ * `source === 'manual'` 或没有 sessionId 的记录不是 worker，不进三个桶，单独计数。
  *
  * @param {Array<object>} records 当天工作记录
- * @param {{maxChars?: number}} [options]
- * @returns {string}
+ * @returns {{workers: number, done: number, failed: number, stopped: number, manual: number, latest: object|null}}
  */
-export function yesterdayWorkLine(records = [], { maxChars = WORK_LINE_MAX_CHARS } = {}) {
+export function summarizeWorkDay(records = []) {
   const rows = (Array.isArray(records) ? records : []).filter((row) => row && typeof row === 'object');
-  if (!rows.length) return '';
-
   const workers = new Map();
   const manuals = [];
   for (const row of rows) {
@@ -104,27 +99,68 @@ export function yesterdayWorkLine(records = [], { maxChars = WORK_LINE_MAX_CHARS
     if (!current || (Number(row.at) || 0) >= (Number(current.at) || 0)) workers.set(sessionId, row);
   }
 
-  const latest = [...workers.values()];
-  const done = latest.filter((row) => String(row.status) === 'done').length;
-  const stopped = latest.filter((row) => String(row.status) === 'stopped').length;
-  const failed = latest.length - done - stopped;
-  const manualCount = manuals.length;
+  const latestRows = [...workers.values()];
+  const done = latestRows.filter((row) => String(row.status) === 'done').length;
+  const stopped = latestRows.filter((row) => String(row.status) === 'stopped').length;
+  const failed = latestRows.length - done - stopped;
 
   // 「最后」取最新 worker turn；只有 manual 记录时退回最新 manual。
-  let last = null;
-  for (const row of latest) {
-    if (!last || (Number(row.at) || 0) >= (Number(last.at) || 0)) last = row;
+  let latest = null;
+  for (const row of latestRows) {
+    if (!latest || (Number(row.at) || 0) >= (Number(latest.at) || 0)) latest = row;
   }
-  if (!last) {
+  if (!latest) {
     for (const row of manuals) {
-      if (!last || (Number(row.at) || 0) >= (Number(last.at) || 0)) last = row;
+      if (!latest || (Number(row.at) || 0) >= (Number(latest.at) || 0)) latest = row;
     }
   }
-  const title = oneLine(last?.title || last?.task || '（无标题）', 60);
-  const manualPart = manualCount > 0 ? `，+ manual ${manualCount}` : '';
-  const line = `【昨日工作】${latest.length} 个 worker（done ${done} / failed ${failed} / stopped ${stopped}${manualPart}），最后：${title}`;
-  const limit = Math.max(1, Number(maxChars) || WORK_LINE_MAX_CHARS);
-  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+  return { workers: latestRows.length, done, failed, stopped, manual: manuals.length, latest };
+}
+
+/**
+ * 一天一行：`MM-DD · N 个 worker（done a / failed b / stopped c[，+ manual m]）· 最后：<标题>`。
+ * 标题截 60 字；当天没有记录返回空串。
+ */
+export function workDayLine(day, records = []) {
+  const summary = summarizeWorkDay(records);
+  if (!summary.workers && !summary.manual) return '';
+  const raw = String(day ?? '');
+  const label = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw.slice(5) : raw;
+  const manualPart = summary.manual > 0 ? `，+ manual ${summary.manual}` : '';
+  const title = oneLine(summary.latest?.title || summary.latest?.task || '（无标题）', WORK_TITLE_MAX_CHARS);
+  return `${label} · ${summary.workers} 个 worker（done ${summary.done} / failed ${summary.failed} / stopped ${summary.stopped}${manualPart}）· 最后：${title}`;
+}
+
+/**
+ * 【近期工作】段（ADR-0010 §4.2）。
+ *
+ * `dayRows` 必须按日期从新到旧（昨天在最上）；只取有记录的天，最多 7 行。
+ * 整段含 `【近期工作】` 标题行 ≤maxChars，超长时从最旧的行开始砍，只剩一行仍
+ * 超长时对那一行截断加「…」。没有任何记录时返回空串（调用方一个块都不 push）。
+ *
+ * @param {Array<{day: string, records: Array<object>}>} dayRows
+ * @param {{maxChars?: number}} [options]
+ * @returns {string}
+ */
+export function recentWorkSection(dayRows = [], { maxChars = RECENT_WORK_MAX_CHARS } = {}) {
+  const lines = [];
+  for (const row of Array.isArray(dayRows) ? dayRows : []) {
+    if (lines.length >= RECENT_WORK_DAYS) break;
+    const line = workDayLine(row?.day, row?.records);
+    if (line) lines.push(line);
+  }
+  if (!lines.length) return '';
+  const limit = Math.max(1, Number(maxChars) || RECENT_WORK_MAX_CHARS);
+  const render = () => `${RECENT_WORK_HEADING}\n${lines.join('\n')}`;
+  while (lines.length > 1 && render().length > limit) lines.pop();
+  let text = render();
+  if (text.length > limit) {
+    // 只剩一行仍超长：把这一行截到整段预算内，加「…」。
+    const room = Math.max(0, limit - RECENT_WORK_HEADING.length - 1);
+    const only = lines[0] || '';
+    text = `${RECENT_WORK_HEADING}\n${room > 1 ? `${only.slice(0, room - 1)}…` : only.slice(0, room)}`;
+  }
+  return text;
 }
 
 export function createBootPackService({ persona, memory, archive, workLog = null, config = DEFAULT_CONFIG, now = () => Date.now() } = {}) {
@@ -170,14 +206,20 @@ export function createBootPackService({ persona, memory, archive, workLog = null
     return { yesterday, source: section.source, chars: section.text.length, summary };
   }
 
-  /** 昨天的工作记录：只读明细；读不到就当没有，不影响开机包其它段。 */
-  function yesterdayWork(yesterday) {
-    try {
-      if (typeof workLog?.readDay !== 'function') return '';
-      return yesterdayWorkLine(workLog.readDay(yesterday) || []);
-    } catch {
-      return '';
+  /** 最近 7 天（含昨天，昨天在最上）有工作记录的天；只读 jsonl 明细。 */
+  function recentWork(currentDay) {
+    const rows = [];
+    for (let offset = 1; offset <= RECENT_WORK_DAYS; offset += 1) {
+      const day = shiftDay(currentDay, -offset);
+      let records = [];
+      try {
+        records = typeof workLog?.readDay === 'function' ? workLog.readDay(day) || [] : [];
+      } catch {
+        records = [];
+      }
+      if (records.length) rows.push({ day, records });
     }
+    return recentWorkSection(rows);
   }
 
   function build({ day, workspace = null } = {}) {
@@ -204,9 +246,9 @@ export function createBootPackService({ persona, memory, archive, workLog = null
       blocks.push(`【昨天 ${yesterday}】\n${yesterdayText}`);
     }
 
-    // ADR-0010 §4.2：昨天有工作记录才加这一行，没有就一个块都不 push。
-    const workLine = yesterdayWork(yesterday);
-    if (workLine) blocks.push(workLine);
+    // ADR-0010 §4.2：最近 7 天有工作记录才加这一段，没有就一个块都不 push。
+    const recentWorkText = recentWork(currentDay);
+    if (recentWorkText) blocks.push(recentWorkText);
 
     const recent = (archive?.listDays?.() || [])
       .filter((item) => item < currentDay)
