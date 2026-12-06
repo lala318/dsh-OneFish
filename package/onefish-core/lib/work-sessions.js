@@ -14,16 +14,26 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { contentText } from './core/domain/consolidation.js';
 import { usableMessages } from './core/domain/day-messages.js';
+import { dayKeyOf, DEFAULT_ROLLOVER_HOUR } from './core/domain/day.js';
+import { extractOpenItems } from './core/domain/work-log.js';
 
 const STATE_FILE = 'work-sessions.json';
 const RESULT_DIR = 'work-results';
 const MAX_ITEMS = 60;
 const MAX_TASK_CHARS = 8000;
 const MAX_MESSAGE_CHARS = 8000;
+const MAX_NOTE_CHARS = 1200;
 const ACTIVE_STATUSES = new Set(['starting', 'running']);
+const GIT_COMMAND_TIMEOUT_MS = 1500;
+const GIT_TOTAL_BUDGET_MS = 2000;
+const WORK_LOG_FILES_MAX = 50;
+const WORK_LOG_COMMITS_MAX = 20;
+const WORK_LOG_TAGS_MAX = 8;
+const WORK_LOG_TAG_CHARS = 20;
 
 function clip(text, max) {
   const value = String(text ?? '').trim();
@@ -64,6 +74,159 @@ function statusLabel(status) {
   return ({ starting: '启动中', running: '运行中', done: '已完成', failed: '失败', stopped: '已停止' })[status] || status || '未知';
 }
 
+function uniqueStrings(values) {
+  const out = [];
+  const seen = new Set();
+  for (const value of Array.isArray(values) ? values : []) {
+    const text = String(value ?? '').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+/** `git status --porcelain` 的一行 → 工作区相对路径（重命名取新名）。 */
+function statusPath(line) {
+  const text = String(line ?? '');
+  if (text.length < 4) return '';
+  const raw = text.slice(3).trim();
+  if (!raw) return '';
+  const arrow = raw.lastIndexOf(' -> ');
+  return (arrow >= 0 ? raw.slice(arrow + 4) : raw).replace(/^"|"$/g, '').trim();
+}
+
+/**
+ * git 探测（可注入 execFile，方便单测）。
+ *
+ * 单条命令超时 1.5 秒、总预算 2 秒；超时、非 git、命令不存在一律静默降级为空，
+ * 绝不因探测失败影响记录写入。
+ */
+export function createGitProbe({
+  execFile: execFileImpl = execFile,
+  commandTimeoutMs = GIT_COMMAND_TIMEOUT_MS,
+  totalBudgetMs = GIT_TOTAL_BUDGET_MS,
+} = {}) {
+  function run(args, timeoutMs) {
+    const timeout = Math.max(0, Math.floor(Number(timeoutMs) || 0));
+    if (!timeout) return Promise.resolve('');
+    return new Promise((resolve) => {
+      try {
+        execFileImpl('git', args, { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+          resolve(error ? '' : String(stdout ?? ''));
+        });
+      } catch {
+        resolve('');
+      }
+    });
+  }
+
+  return async function probeGit(cwd, headBefore = '') {
+    const dir = String(cwd ?? '').trim();
+    const empty = {
+      root: '',
+      name: dir ? path.basename(dir) : '',
+      files: [],
+      commits: [],
+    };
+    if (!dir) return empty;
+    const deadline = Date.now() + Math.max(0, Number(totalBudgetMs) || GIT_TOTAL_BUDGET_MS);
+    const remaining = () => deadline - Date.now();
+    const call = async (args) => {
+      const left = remaining();
+      if (left < 50) return '';
+      return run(args, Math.min(Number(commandTimeoutMs) || GIT_COMMAND_TIMEOUT_MS, left));
+    };
+
+    const rootText = (await call(['-C', dir, 'rev-parse', '--show-toplevel'])).trim();
+    if (!rootText) return empty;
+    const root = rootText.split(/\r?\n/)[0].trim();
+    const files = [];
+    const commits = [];
+    try {
+      const status = await call(['-C', dir, 'status', '--porcelain']);
+      for (const line of status.split(/\r?\n/)) {
+        const value = statusPath(line);
+        if (value) files.push(value);
+      }
+      const head = String(headBefore ?? '').trim();
+      if (head) {
+        const diff = await call(['-C', dir, 'diff', '--name-only', `${head}..HEAD`]);
+        for (const line of diff.split(/\r?\n/)) {
+          const value = line.trim();
+          if (value) files.push(value);
+        }
+        const logged = await call(['-C', dir, 'log', '--format=%h', `${head}..HEAD`]);
+        for (const line of logged.split(/\r?\n/)) {
+          const value = line.trim();
+          if (value) commits.push(value);
+        }
+      }
+    } catch {
+      // 静默降级：root 还留着，files/commits 空着
+    }
+    return {
+      root,
+      name: path.basename(root) || path.basename(dir),
+      files: uniqueStrings(files).slice(0, WORK_LOG_FILES_MAX),
+      commits: uniqueStrings(commits).slice(0, WORK_LOG_COMMITS_MAX),
+    };
+  };
+}
+
+export const probeGit = createGitProbe();
+
+/** `work_start` 用的 best-effort HEAD 探测；失败/非 git 返回空串。 */
+export function createGitHeadProbe({
+  execFile: execFileImpl = execFile,
+  timeoutMs = GIT_COMMAND_TIMEOUT_MS,
+} = {}) {
+  return function probeHead(cwd) {
+    const dir = String(cwd ?? '').trim();
+    if (!dir) return Promise.resolve('');
+    return new Promise((resolve) => {
+      try {
+        execFileImpl('git', ['-C', dir, 'rev-parse', 'HEAD'], {
+          timeout: Math.max(100, Number(timeoutMs) || GIT_COMMAND_TIMEOUT_MS),
+          windowsHide: true,
+        }, (error, stdout) => {
+          if (error) { resolve(''); return; }
+          resolve(String(stdout ?? '').split(/\r?\n/)[0].trim());
+        });
+      } catch {
+        resolve('');
+      }
+    });
+  };
+}
+
+export const probeGitHead = createGitHeadProbe();
+
+/** tags = 仓库名 + 状态 + 汇报里出现的仓库相对路径前缀（最多 8 个、每个 20 字）。 */
+function workLogTags(projectName, status, text) {
+  const tags = [];
+  const push = (value) => {
+    const tag = String(value ?? '').trim().slice(0, WORK_LOG_TAG_CHARS);
+    if (!tag) return;
+    if (tags.some((item) => item.toLowerCase() === tag.toLowerCase())) return;
+    if (tags.length < WORK_LOG_TAGS_MAX) tags.push(tag);
+  };
+  push(projectName);
+  push(status);
+  const pattern = /(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+/g;
+  const found = String(text ?? '').match(pattern) || [];
+  for (const value of found) {
+    const parts = value.split('/').filter(Boolean);
+    if (parts.length < 2) continue;
+    const prefix = parts.length >= 3 && ['package', 'packages', 'components', 'apps', 'src'].includes(parts[0])
+      ? `${parts[0]}/${parts[1]}`
+      : parts[0];
+    push(prefix);
+    if (tags.length >= WORK_LOG_TAGS_MAX) break;
+  }
+  return tags;
+}
+
 export function createWorkSessionTools({
   core,
   ctx,
@@ -71,6 +234,8 @@ export function createWorkSessionTools({
   workspaceRegistry = null,
   now = () => Date.now(),
   logger = () => {},
+  headProbe = probeGitHead,
+  probeGit: gitProbe = probeGit,
 } = {}) {
   const work = core?.config?.work || {};
   const workflowEnabled = work.enabled !== false;
@@ -117,9 +282,12 @@ export function createWorkSessionTools({
       cwd: String(raw.cwd || ''),
       workspaceId: String(raw.workspaceId || ''),
       preset: String(raw.preset || ''),
+      /** work_start 时 best-effort 记下的 HEAD，用来算本 turn 新增的 commits / 改动。 */
+      headBefore: String(raw.headBefore || '').trim().slice(0, 64),
       provider: String(raw.provider || ''),
       model: String(raw.model || ''),
       reasoningEffort: String(raw.reasoningEffort || ''),
+      tier: String(raw.tier || '').slice(0, 40),
       task: String(raw.task || '').slice(0, 500),
       createdAt: Number(raw.createdAt) || 0,
       updatedAt: Number(raw.updatedAt) || 0,
@@ -474,6 +642,62 @@ export function createWorkSessionTools({
     }
   }
 
+  /** 写入时刻的逻辑日；rolloverHour 跟 Core 配置一致。 */
+  function workLogDay(at) {
+    const hour = Number(core?.config?.rolloverHour);
+    return dayKeyOf(at, { rolloverHour: Number.isFinite(hour) ? hour : DEFAULT_ROLLOVER_HOUR });
+  }
+
+  /**
+   * 把一个 turn 的结果落成一条工作记录。
+   *
+   * 调用方是 fire-and-forget：这里只负责组装字段和调用 workLog 端口，
+   * 失败向上抛，由调用方 catch 后记日志，绝不影响通知回写与 worker 收尾。
+   */
+  async function recordWorkLog({ item, text, turn, resultPath, status }) {
+    const log = core?.workLog;
+    if (!log || typeof log.append !== 'function' || !item) return null;
+    const at = now();
+    const day = workLogDay(at);
+    let git = null;
+    if (typeof gitProbe === 'function') {
+      try {
+        git = await gitProbe(item.cwd, item.headBefore || '');
+      } catch (error) {
+        logger(`工作记录 git 探测失败 ${item.id}：${error?.message ?? error}`);
+      }
+    }
+    const projectRoot = String(git?.root || '');
+    const projectName = String(git?.name || '').trim()
+      || (item.cwd ? path.basename(item.cwd) : '');
+    const report = String(text || '');
+    return log.append({
+      id: `wl_${day}_${item.id}_${turn || 'x'}`,
+      at,
+      day,
+      project: { name: projectName, root: projectRoot, cwd: String(item.cwd || '') },
+      sessionId: item.id,
+      turn: Number(turn) || 0,
+      title: item.title || '',
+      task: item.task || '',
+      status,
+      model: {
+        tier: item.tier || '',
+        provider: item.provider || '',
+        model: item.model || '',
+        reasoningEffort: item.reasoningEffort || '',
+      },
+      ownerSessionId: item.ownerSessionId || '',
+      files: Array.isArray(git?.files) ? git.files : [],
+      commits: Array.isArray(git?.commits) ? git.commits : [],
+      summary: report,
+      openItems: extractOpenItems(report),
+      tags: workLogTags(projectName, status, report),
+      resultPath: resultPath || '',
+      source: 'auto',
+    });
+  }
+
   async function finalizeSession(sessionId, event) {
     const key = `${sessionId}:${event?.data?.turn ?? 'x'}`;
     if (notifying.has(key)) return;
@@ -507,6 +731,10 @@ export function createWorkSessionTools({
       const resultPath = hasOutput ? persistResult(sessionId, turn, text) : '';
       const notice = buildNotice(updated, status, text, resultPath);
       const delivered = deliver(updated.ownerSessionId, notice);
+      // 工作记录在通知投递之后写，且不 await：记录失败只记日志，不影响
+      // lastNotifiedTurn / pendingNotice 的回写，也不让 worker 收尾报错。
+      recordWorkLog({ item: updated, text: hasOutput ? text : '', turn, resultPath, status })
+        .catch((error) => logger(`工作记录写入失败 ${sessionId}：${error?.message ?? error}`));
       if (lastTexts.get(sessionId) === collected) lastTexts.delete(sessionId);
       await mutate((state) => {
         const item = state.items.find((row) => row.id === sessionId);
@@ -557,6 +785,29 @@ export function createWorkSessionTools({
         return run(args && typeof args === 'object' ? args : {}, exec || {});
       },
     };
+  }
+
+  /** work_log 的一行输出；full=true 时带完整 summary 与 openItems，仍压成一行。 */
+  function workLogLine(record) {
+    const project = record?.project && typeof record.project === 'object' ? record.project : {};
+    const model = record?.model && typeof record.model === 'object' ? record.model : {};
+    const projectName = String(project.name || '').trim()
+      || (project.root ? path.basename(String(project.root)) : '')
+      || '-';
+    const summary = clip(String(record?.summary || ''), 500) || '-';
+    const head = [
+      record?.day || '',
+      projectName,
+      record?.title || '(无标题)',
+      record?.status || '-',
+      model.tier || model.model || '-',
+      `files:${Array.isArray(record?.files) ? record.files.length : 0} commits:${Array.isArray(record?.commits) ? record.commits.length : 0}`,
+      summary,
+    ].join(' | ');
+    const openItems = Array.isArray(record?.openItems) ? record.openItems : [];
+    return openItems.length
+      ? `${head} | open:${openItems.map((item) => clip(String(item), 200)).join('；')}`
+      : head;
   }
 
   const definitions = [
@@ -640,6 +891,13 @@ export function createWorkSessionTools({
 
         const cwd = resolveCwd(args.cwd);
         fs.mkdirSync(cwd, { recursive: true });
+        // best-effort 记下开工前的 HEAD：失败/非 git 存空串，绝不阻断建会话。
+        let headBefore = '';
+        try {
+          headBefore = String(await headProbe(cwd) || '').trim().slice(0, 64);
+        } catch (error) {
+          logger(`工作会话 headBefore 探测失败 ${cwd}：${error?.message ?? error}`);
+        }
         // 剥离调用方可能自带的 Work · 前缀，再统一加一个，保证标题只有一个前缀
         const rawTitle = oneLine(args.title || deriveTitle(task), 40);
         const title = `Work · ${rawTitle.replace(/^(?:Work\s*·\s*)+/i, '').trim() || '未命名任务'}`;
@@ -655,11 +913,13 @@ export function createWorkSessionTools({
             callId,
             title,
             cwd,
+            headBefore,
             workspaceId: '',
             preset: String(work.preset || 'onefish-work'),
             provider: '',
             model: '',
             reasoningEffort: '',
+            tier: '',
             task: task.slice(0, 500),
             createdAt: now(),
             updatedAt: now(),
@@ -728,6 +988,7 @@ export function createWorkSessionTools({
             item.provider = appliedModel?.provider || '';
             item.model = appliedModel?.model || '';
             item.reasoningEffort = appliedModel?.reasoningEffort || '';
+            item.tier = appliedModel?.tier || '';
             item.updatedAt = now();
           });
           logger(`工作会话已创建：${sessionId} @ ${cwd}`);
@@ -931,6 +1192,91 @@ export function createWorkSessionTools({
           if (archived) item.archivedAt = now();
         });
         return [`已停止 ${sessionId}${archived ? '，并已归档' : ''}`, cancelError ? `（控制器返回：${cancelError}）` : ''].filter(Boolean).join('\n');
+      },
+    ),
+    tool(
+      'work_log',
+      '检索历史工作记录（跨人格共享的 work/log 数据）。按日期/仓库/关键词/状态/标签过滤，按时间倒序返回一行一条；只读，不改任何状态，也不碰记忆。',
+      {
+        day: { type: 'string', description: '精确某天（YYYY-MM-DD）' },
+        since: { type: 'string', description: '起始日（含）YYYY-MM-DD；与 until 组成区间' },
+        until: { type: 'string', description: '结束日（含）YYYY-MM-DD' },
+        repo: { type: 'string', description: '匹配 project.name 或 project.root（忽略大小写）' },
+        q: { type: 'string', description: '关键词，匹配 title/task/summary/openItems/tags' },
+        status: { type: 'string', description: 'done / failed / stopped' },
+        tag: { type: 'string', description: '标签精确匹配（忽略大小写）' },
+        limit: { type: 'number', description: '最多返回几条，默认 20，最大 100' },
+        full: { type: 'boolean', description: 'true 时附 summary 全文与 openItems' },
+      },
+      [],
+      async (args, exec) => {
+        requireMainCaller(exec);
+        const log = core?.workLog;
+        if (!log || typeof log.read !== 'function') throw new Error('工作记录不可用');
+        const rows = await log.read({
+          day: args.day,
+          since: args.since,
+          until: args.until,
+          repo: args.repo,
+          q: args.q,
+          status: args.status,
+          tag: args.tag,
+          limit: args.limit,
+          full: args.full === true,
+        });
+        if (!Array.isArray(rows) || !rows.length) return '（没有匹配的工作记录）';
+        return rows.map((record) => workLogLine(record)).join('\n');
+      },
+    ),
+    tool(
+      'work_log_note',
+      '手动补一条工作记录（source=manual），用于补记结论、遗留项或 worker 没写清的事。只写工作记录，不写人格记忆。',
+      {
+        sessionId: { type: 'string', description: '可选；能对上工作会话时补 project/title/task/status/model/owner' },
+        text: { type: 'string', description: '记录正文（最多 1200 字）' },
+        openItems: { type: 'array', items: { type: 'string' }, description: '遗留项，最多 5 条（每条 200 字）' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签，最多 8 个（每个 20 字）' },
+      },
+      ['text'],
+      async (args, exec) => {
+        requireMainCaller(exec);
+        const log = core?.workLog;
+        if (!log || typeof log.append !== 'function') throw new Error('工作记录不可用');
+        const text = String(args.text || '').trim();
+        if (!text) throw new Error('text 不能为空');
+        if (text.length > MAX_NOTE_CHARS) throw new Error(`text 不能超过 ${MAX_NOTE_CHARS} 字`);
+        const sessionId = String(args.sessionId || '').trim();
+        const item = sessionId ? findItem(sessionId) : null;
+        const at = now();
+        const day = workLogDay(at);
+        const cwd = String(item?.cwd || '');
+        const record = {
+          id: `wl_${day}_manual_${randomUUID()}`,
+          at,
+          day,
+          project: { name: cwd ? path.basename(cwd) : '', root: '', cwd },
+          sessionId,
+          turn: item ? Number(item.lastTurn) || 0 : 0,
+          title: item?.title || '',
+          task: item?.task || '',
+          status: item?.status || '',
+          model: item ? {
+            tier: item.tier || '',
+            provider: item.provider || '',
+            model: item.model || '',
+            reasoningEffort: item.reasoningEffort || '',
+          } : {},
+          ownerSessionId: item?.ownerSessionId || '',
+          files: [],
+          commits: [],
+          summary: text,
+          openItems: Array.isArray(args.openItems) ? args.openItems : [],
+          tags: Array.isArray(args.tags) ? args.tags : [],
+          resultPath: '',
+          source: 'manual',
+        };
+        const appended = await log.append(record);
+        return `已记录 ${day} 工作日志：${appended?.record?.id || record.id}`;
       },
     ),
   ];

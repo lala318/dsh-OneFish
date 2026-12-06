@@ -174,6 +174,7 @@ const service = createWorkSessionTools({
   ctx,
   sessionController,
   workspaceRegistry,
+  headProbe: async () => '',
   logger: (line) => logs.push(String(line)),
 });
 const definitions = new Map(service.definitions.map((definition) => [definition.name, definition]));
@@ -227,6 +228,7 @@ function createIsolationHarness({ live = [] } = {}) {
     ctx: harnessCtx,
     sessionController,
     workspaceRegistry,
+    headProbe: async () => '',
     logger: (line) => harnessLogs.push(String(line)),
   });
   return {
@@ -258,9 +260,9 @@ function parseReadPage(text) {
 
 try {
   service.register();
-  assert.equal(registered.length, 6, '应注册 6 个工作会话工具');
+  assert.equal(registered.length, 8, '应注册 8 个工作会话工具');
   assert.deepEqual([...definitions.keys()].sort(), [
-    'session_list', 'work_read', 'work_send', 'work_start', 'work_status', 'work_stop',
+    'session_list', 'work_log', 'work_log_note', 'work_read', 'work_send', 'work_start', 'work_status', 'work_stop',
   ].sort());
 
   // 可见性：只有 onefish-core preset 能看到
