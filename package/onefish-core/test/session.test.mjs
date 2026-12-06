@@ -58,12 +58,22 @@ try {
 
   const consolidatedCalls = [];
   const summaryPrompts = [];
+  const classifyPrompts = [];
   const core = createCore({
     home: temp,
     repoRoot: path.resolve(import.meta.dirname, '../..'),
     sessionAdapter: adapter,
     memoryConsolidator: async ({ day, digest }) => { consolidatedCalls.push({ day, digest }); },
-    memoryComplete: async (prompt) => { summaryPrompts.push(prompt); return '- 今天聊了日会话'; },
+    memoryComplete: async (prompt) => {
+      const text = String(prompt);
+      if (text.includes('【待分类消息】')) {
+        classifyPrompts.push(text);
+        const ids = [...text.matchAll(/^\[([^\]]+)\]/gm)].map((match) => match[1]);
+        return JSON.stringify({ messages: ids.map((id) => ({ id, kind: 'daily' })) });
+      }
+      summaryPrompts.push(text);
+      return '【日常对话摘要】\n- 今天聊了日会话\n\n【工作内容摘要】\n';
+    },
     now: () => now,
     config: { autoConsolidate: false, consolidateOnBootstrap: false, rolloverHour: 4, workspacePath: temp, workspaceTitle: 'onefish' },
   });
@@ -188,13 +198,15 @@ try {
   assert.match(consolidatedCalls[0].digest, /今天聊了日会话/);
   assert.deepEqual(core.archive.listDays(), ['2026-11-13']);
   // 日终压缩：生成当日要点并落盘，开机包会优先读它
-  assert.equal(summaryPrompts.length, 1);
+  assert.equal(classifyPrompts.length, 1, '分类应先跑一次模型');
+  assert.equal(summaryPrompts.length, 1, '日常 / 工作两段在一次摘要调用里完成');
   assert.equal(core.archive.readSummary('2026-11-13').text, '- 今天聊了日会话');
 
   // 幂等：不重复读历史，也不重复压缩
   const again = await core.session.consolidateDay('2026-11-13');
   assert.equal(again.skipped, true);
   assert.equal(adapter.historyCalls, 1);
+  assert.equal(classifyPrompts.length, 1);
   assert.equal(summaryPrompts.length, 1);
 
   // 回收：归档当前会话，状态转 retired

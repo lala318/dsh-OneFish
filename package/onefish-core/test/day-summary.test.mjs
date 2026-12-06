@@ -1,14 +1,26 @@
 #!/usr/bin/env node
 /**
  * 日摘要压缩：注入提示不进模型、长日分块、合并后不超预算，无内容不调用模型。
+ *
+ * 双段摘要上线后用 summarize()（只返回日常段）覆盖旧行为；两段解析、分域素材
+ * 与端到端落盘分别在 day-split-summary.test.mjs / day-split-consolidate.test.mjs。
  */
 import assert from 'node:assert/strict';
-import { createDaySummarizer, chunkLines } from '../lib/core/application/day-summary.js';
+import {
+  DAILY_HEADING,
+  WORK_HEADING,
+  createDaySummarizer,
+  chunkLines,
+} from '../lib/core/application/day-summary.js';
+
+function dailyAnswer(text) {
+  return `${DAILY_HEADING}\n${text}\n\n${WORK_HEADING}\n`;
+}
 
 // 1) 无内容：不调用模型
 {
   const calls = [];
-  const s = createDaySummarizer({ complete: async (p) => { calls.push(p); return '- x'; }, maxChars: 300 });
+  const s = createDaySummarizer({ complete: async (p) => { calls.push(p); return dailyAnswer('- x'); }, maxChars: 300 });
   const out = await s.summarize({ day: '2026-11-20', messages: [{ role: 'user', text: '【空闲】现在是 22:00' }] });
   assert.equal(out, '');
   assert.equal(calls.length, 0, '只有注入提示时不该调用模型');
@@ -17,7 +29,10 @@ import { createDaySummarizer, chunkLines } from '../lib/core/application/day-sum
 // 2) 注入提示不进 prompt，正文进 prompt
 {
   const prompts = [];
-  const s = createDaySummarizer({ complete: async (p) => { prompts.push(p); return '- 主人决定周五前提交召回修复'; }, maxChars: 300 });
+  const s = createDaySummarizer({
+    complete: async (p) => { prompts.push(p); return dailyAnswer('- 主人决定周五前提交召回修复'); },
+    maxChars: 300,
+  });
   const out = await s.summarize({
     day: '2026-11-20',
     messages: [
@@ -43,7 +58,7 @@ import { createDaySummarizer, chunkLines } from '../lib/core/application/day-sum
     complete: async (p) => {
       prompts.push(p);
       // 每次回一段 200 字的要点，模拟模型输出
-      return `- ${'要点'.repeat(100)}`;
+      return dailyAnswer(`- ${'要点'.repeat(100)}`);
     },
     maxChars: 500,
     chunkChars: 1500,
@@ -53,7 +68,7 @@ import { createDaySummarizer, chunkLines } from '../lib/core/application/day-sum
   const out = await s.summarize({ day: '2026-11-21', messages });
   assert.ok(prompts.length > 2, `应分多块压缩并合并，实际调用 ${prompts.length} 次`);
   assert.ok(out.length <= 500, `输出应不超过 500 字，实际 ${out.length}`);
-  assert.ok(prompts.some((p) => /分段要点开始/.test(p)), '应有合并阶段');
+  assert.ok(prompts.some((p) => /分段压缩出来的要点/.test(p)), '应有合并阶段');
 }
 
 // 4) chunkLines：超长单行独占一块，不拆
