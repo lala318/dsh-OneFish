@@ -40,6 +40,7 @@ OneFish/
 - [ADR-0007：每轮记忆召回](docs/adr/0007-memory-recall.md)
 - [ADR-0008：OneFish 只对话，执行交给工作会话](docs/adr/0008-work-sessions.md)
 - [ADR-0009：上下文注入走 agent/pre-step](docs/adr/0009-context-injection.md)
+- [ADR-0010：工作记录独立落盘，日终摘要拆成「日常 / 工作」两段](docs/adr/0010-work-log-and-split-summary.md)
 - [组件接入规范](docs/guides/COMPONENT-INTEGRATION.md)
 
 ## 安装 / 注册
