@@ -599,9 +599,9 @@ export function createSessionService({
 
       // 工作摘要压成一条 ≤200 字的 active 记忆（ADR-0010 §4.1）：id 固定
       // worklog:<day>，同 id 重复写入是替换。当天没有工作记录就不写；
-      // 条目写入失败只让当天 pending，下次重跑时摘要已 summaryAt、不再重写，
-      // 只补这一条（ADR §3.6）。
-      if (!classificationFailed && memoryAdd && workRecords.length && updated.summaryAt && !updated.workMemoryAt) {
+      // force 重跑会重写摘要，这里跟着刷新条目。条目写入失败只让当天 pending，
+      // 下次重跑时摘要已 summaryAt、不再重写，只补这一条（ADR §3.6）。
+      if (!classificationFailed && memoryAdd && workRecords.length && updated.summaryAt) {
         try {
           const workSummary = workLog && typeof workLog.readSummary === 'function'
             ? workLog.readSummary(day)
