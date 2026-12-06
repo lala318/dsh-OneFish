@@ -14,12 +14,15 @@
  *   - 所有 op 的 confidence ≥ 0.35，sourceDays 自动补当天；
  *   - 不写密码/令牌/密钥，不重复写已有正文；
  *   - 同一个 id 当天最多被一条 op 处理，避免 update/forget 互相打架；
- *   - core 只能由主人明确要求才 forget（ownerRequested=true）。
+ *   - core 只能由主人明确要求才 forget（ownerRequested=true）；
+ *   - 日终写入的 `worklog:<day>` 是系统条目，只读，不允许 update / forget 等改写
+ *     （ADR-0010 §4.1 / §4.3）。
  *
  * supersede 的落库语义：旧条目 id 不变，正文改成新事实；旧正文保存在
  * meta.supersededText，meta.supersededAt / meta.supersededDay 记录替换时间。
  */
 import { hasSecret } from '../domain/redaction.js';
+import { isWorklogMemoryId } from '../domain/worklog-memory.js';
 
 export const CONSOLIDATE_MAX_OPS = 24;
 export const CONSOLIDATE_MAX_CORE_OPS = 2;
@@ -196,6 +199,8 @@ export function buildConsolidatePrompt({
     '6. 每条 op 的 sourceDays 必须包含当前逻辑日；confidence 必须在 0~1 之间；core 的 confidence 必须 ≥ 0.75。',
     '7. 每个 id 当天最多出现在一条 op 里；merge 至少给 2 个已有 id。',
     '8. 没有值得记的内容就返回 {"ops":[]}。',
+    '9. 不要从对话里重复提炼工作内容：当天的工作事实由 `worklog:<day>` 这条工作摘要条目承载；对话里的工作串（派活、仓库名、commit、文件路径、worker 标题、测试/部署结果、排障过程）一律忽略，不新建、不改写相关条目。',
+    '10. `worklog:` 前缀的条目是系统条目，只读：不要 update / forget / pin / unpin / merge / supersede；碰到冲突直接跳过。',
     '',
     '可用 op：add / update / merge / forget / pin / unpin / supersede。',
     'JSON 格式：',
@@ -439,6 +444,14 @@ export function validateConsolidateOps(ops, { space, day } = {}) {
 
     // 一个 id 当天最多被一条 op 处理，防止 update/forget/supersede 互相覆盖。
     const targets = op.op === 'merge' ? op.ids : (op.id ? [op.id] : []);
+
+    // worklog:<day> 由日终写入，是系统条目：整理器只读，冲突时跳过而不是改写。
+    const systemTarget = targets.find((id) => isWorklogMemoryId(id));
+    if (systemTarget) {
+      errors.push(`worklog: 条目是系统条目，整理器不能 ${op.op}：${systemTarget}`);
+      continue;
+    }
+
     const conflict = targets.find((id) => takenIds.has(id));
     if (conflict) {
       errors.push(`同一个 id 只能被一条 op 处理：${conflict}`);
@@ -518,6 +531,38 @@ export function validateConsolidateOps(ops, { space, day } = {}) {
   return { ok: errors.length === 0, ops: valid, errors };
 }
 
+/**
+ * 落库前先把指向 `worklog:` 系统条目的 op 摘出来。
+ *
+ * 校验层会拒绝这类 op，但那次拒绝会连带丢掉同一批里正常的 op；这里先跳过它们，
+ * 其余 op 照常校验落库。`add` 不指定 id，不参与。
+ *
+ * @param {Array<object>} ops 模型解析出的 op 列表
+ * @returns {{ops: Array<object>, skipped: Array<{op: string, id: string, reason: string}>}}
+ */
+export function dropWorklogOps(ops = []) {
+  const kept = [];
+  const skipped = [];
+  for (const raw of asArray(ops)) {
+    if (!isObject(raw)) {
+      kept.push(raw);
+      continue;
+    }
+    const opName = String(raw.op ?? '').trim().toLowerCase();
+    if (opName === 'add') {
+      kept.push(raw);
+      continue;
+    }
+    const targets = opName === 'merge'
+      ? asArray(raw.ids).map((id) => String(id ?? '').trim()).filter(Boolean)
+      : [String(raw.id ?? '').trim()].filter(Boolean);
+    const systemTarget = targets.find((id) => isWorklogMemoryId(id));
+    if (systemTarget) skipped.push({ op: opName, id: systemTarget, reason: 'worklog-entry-readonly' });
+    else kept.push(raw);
+  }
+  return { ops: kept, skipped };
+}
+
 function addDays(...groups) {
   return normalizeDays(groups.flatMap((group) => asArray(group)));
 }
@@ -572,6 +617,15 @@ export function applyConsolidateOps(space, ops, { day = '', now = Date.now() } =
         continue;
       }
       const op = normalized.op;
+
+      // 最后一道兜底：worklog:<day> 是系统条目，任何 update/forget 类 op 都只跳过。
+      if (op.op !== 'add') {
+        const systemTarget = (op.op === 'merge' ? op.ids : [op.id]).find((id) => isWorklogMemoryId(id));
+        if (systemTarget) {
+          skipped.push({ op: op.op, id: systemTarget, reason: 'worklog-entry-readonly' });
+          continue;
+        }
+      }
 
       if (op.op === 'add') {
         if (!op.text) {
