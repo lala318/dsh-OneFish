@@ -364,12 +364,12 @@ work_log_note(
 
 ## 实现状态
 
-**主体已实现（2026-12-06），并通过单测：`cd package/onefish-core && npm test` 35 个测试文件全绿；已重载插件并线上验证首条工作记录写入。本次新增两条待实现：§4.2 的【近期工作】段（替代【昨日工作】一行）与 §4.1 的结论提炼（每天第 3 次调用）。**
+**已实现（2026-12-06），并通过单测：`cd package/onefish-core && npm test` 36 个测试文件全绿；已重载插件并线上验证首条工作记录写入。本次新增两条（§4.2【近期工作】段、§4.1 结论提炼）也已实现并有单测覆盖；真实日终的 3 次调用与次日开机包整段待真机验证。**
 
 - §1–§2 工作记录落盘 / 写入时机：`lib/core/domain/work-log.js`、`lib/core/adapters/fs/work-log.js`；`work_log` / `work_log_note` 只对 `onefish-core` 可见（§5）；
 - §3 日终分域与双段摘要：`application/classify.js`、`application/day-summary.js`，`consolidateDay` 分类后各取所需，先写工作摘要后写日常；
-- §4.1 工作记忆条目：`domain/worklog-memory.js`（id `worklog:<day>`、同 id 替换；写入失败只让当天 `pending`，下次只补条目）。**现状是规则压缩 ≤200 字；结论提炼（3–5 条、≤400 字、失败降级）尚未实现**；
-- §4.2 开机包 + 主动记忆跳过 `meta.worklog`：`application/boot-pack.js`、`adapters/fs/memory-space.js`。**现状是【昨日工作】一行（≤80 字）；【近期工作】段（≤7 行、≤250 字）尚未实现**；
+- §4.1 工作记忆条目：`domain/worklog-memory.js`（id `worklog:<day>`、同 id 替换；写入失败只让当天 `pending`，下次只补条目）。结论提炼在 `application/work-conclusions.js`：3–5 条、每条 ≤60 字、≤400 字，失败/不合格降级为规则压缩 200 字；
+- §4.2 开机包【近期工作】段 + 主动记忆跳过 `meta.worklog`：`application/boot-pack.js`、`adapters/fs/memory-space.js`（最近 7 天有记录的天逐行，≤7 行、含标题 ≤250 字，超长从最旧砍）；
 - §4.3 整理器输入收口 + `worklog:` 系统条目只读：`application/session.js`、`application/memory-consolidate.js`、`application/memory.js`。
 
 相关 commit（`self-reminders` 分支，均未 push）：
@@ -384,5 +384,8 @@ work_log_note(
 | `53c7b5c` | 整理器只吃日常集合 + 日终写 `worklog:<day>` 记忆条目（§4.1 / §4.3） |
 | `cd96624` | 开机包【昨日工作】一行 + 主动记忆跳过 `meta.worklog`（§4.2） |
 | `616e6cc` | force 重跑时刷新 `worklog` 记忆条目 |
+| `ea48fa1` | 【昨日工作】按 worker 去重计数（被 `dcc93e8` 取代） |
+| `dcc93e8` | 开机包【近期工作】段替代【昨日工作】一行（§4.2） |
+| `c792303` | 日终结论提炼（第 3 次调用，§4.1 / §3.5） |
 
-未验证 / 遗留：真实日终的两段摘要与结论提炼、次日开机包整段、线上 `work_log` 查询仍待真机验证（首条记录写入已验证）；分域与结论质量仍需人工抽检（见上文「负面 / 风险」）；本次新增的近期工作段与结论提炼（第 3 次调用）实现后要补对应测试，并重跑 `npm test`。
+未验证 / 遗留：真实日终的 3 次模型调用、`worklog:<day>` 结论条目与次日开机包整段仍待真机验证（首条记录写入已验证）；分域与结论质量仍需人工抽检（见上文「负面 / 风险」）。
