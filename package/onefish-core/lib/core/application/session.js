@@ -12,6 +12,7 @@ import { dayKeyOf, normalizeDayKey, shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { timestampText } from '../domain/timestamp.js';
 import { normalizeRecords } from '../domain/consolidation.js';
+import { usableMessages } from '../domain/day-messages.js';
 
 function safeLimit(value, fallback = 20, max = 100) {
   const n = Number(value);
@@ -25,8 +26,10 @@ export function createSessionService({
   archive = null,
   bootPack = null,
   recall = null,
+  workLog = null,
   memoryMaintenance = null,
   memoryConsolidator = null,
+  dayClassifier = null,
   daySummarizer = null,
   config = DEFAULT_CONFIG,
   logger = () => {},
@@ -397,6 +400,19 @@ export function createSessionService({
     return state.recent.find((item) => item.day === day) || null;
   }
 
+  /** 当天全部工作记录；工作摘要是「工作集合 + 这份 jsonl」的素材。 */
+  function readWorkRecords(day) {
+    if (!workLog) return [];
+    try {
+      if (typeof workLog.readDay === 'function') return workLog.readDay(day) || [];
+      if (typeof workLog.read === 'function') return workLog.read({ day, limit: 100, full: true }) || [];
+      return [];
+    } catch (error) {
+      logger(`工作记录读取失败 ${day}：${error?.message ?? error}`);
+      return [];
+    }
+  }
+
   /**
    * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要。
    *
@@ -446,7 +462,35 @@ export function createSessionService({
       const consolidateDone = Boolean(updated.memoryConsolidatedAt) || (legacyDone && !force);
       const failures = [];
 
-      if (memoryMaintenance && !memoryDone) {
+      // 对话分域：写档案之后、记忆维护之前。分类失败就不写摘要、不提炼记忆，
+      // 由下面统一的 failures 处理退回 pending；下次重跑重新分类。
+      let classified = null;
+      let classificationFailed = false;
+      if (result.count > 0 && dayClassifier) {
+        try {
+          classified = await dayClassifier.classify({
+            day,
+            messages: normalizeRecords(records),
+            skipPrefixes: options.recall?.skipPrefixes || [],
+          });
+        } catch (error) {
+          classificationFailed = true;
+          failures.push(`对话分域：${String(error?.message ?? error)}`);
+        }
+      } else if (result.count > 0 && daySummarizer) {
+        // 直接装配、没有分域器的旧路径：把全部可用消息按日常处理，不额外调用模型。
+        classified = {
+          daily: usableMessages(normalizeRecords(records), { skipPrefixes: options.recall?.skipPrefixes || [] }),
+          work: [],
+        };
+      }
+      const dailyMessages = classified?.daily || [];
+      const workMessages = classified?.work || [];
+      const workRecords = classificationFailed ? [] : readWorkRecords(day);
+      const hasDailyMaterial = dailyMessages.length > 0;
+      const hasWorkMaterial = workMessages.length > 0 || workRecords.length > 0;
+
+      if (!classificationFailed && memoryMaintenance && !memoryDone) {
         try {
           await memoryMaintenance({ day, digestPath: result.digestPath, sessionId: entry.sessionId });
           updated = patch({ memoryMaintainedAt: now() }) || updated;
@@ -454,7 +498,7 @@ export function createSessionService({
           failures.push(`记忆维护：${String(error?.message ?? error)}`);
         }
       }
-      if (memoryConsolidator && !consolidateDone) {
+      if (!classificationFailed && memoryConsolidator && !consolidateDone) {
         try {
           const digest = archive?.readDigest ? archive.readDigest(day) : '';
           const events = archive?.readDay ? archive.readDay(day) : [];
@@ -464,22 +508,44 @@ export function createSessionService({
           failures.push(`记忆提炼：${String(error?.message ?? error)}`);
         }
       }
-      if (daySummarizer && archive && result.count === 0 && !updated.summaryAt) {
+      if (!classificationFailed && daySummarizer && archive && result.count === 0 && !updated.summaryAt) {
         // 空白天不需要摘要，记一笔避免每次启动都重新判定。
         updated = patch({ summaryAt: now() }) || updated;
       }
-      if (daySummarizer && archive && result.count > 0 && (force || !updated.summaryAt)) {
+      if (!classificationFailed && daySummarizer && archive && result.count > 0) {
         try {
           const existing = typeof archive.readSummary === 'function' ? archive.readSummary(day) : null;
-          const needSummary = force || summaryNeeded || !existing || existing.sourceHash !== result.sourceHash;
-          if (needSummary) {
-            const messages = normalizeRecords(records);
-            const text = await daySummarizer.summarize({
+          const existingWork = workLog && typeof workLog.readSummary === 'function'
+            ? workLog.readSummary(day)
+            : null;
+          const dailyMatches = Boolean(existing) && existing.sourceHash === result.sourceHash;
+          // 历史已 consolidated 的天不回补工作摘要，避免重写历史；
+          // pending 的天只要缺一份，就按「两份都缺」重新生成。
+          const workMatches = !hasWorkMaterial
+            || legacyDone
+            || (Boolean(existingWork) && existingWork.sourceHash === result.sourceHash);
+          const needSummary = force || summaryNeeded || !dailyMatches || !workMatches;
+          if (needSummary && (hasDailyMaterial || hasWorkMaterial)) {
+            if (hasWorkMaterial && (!workLog || typeof workLog.writeSummary !== 'function')) {
+              throw new Error('工作摘要需要 workLog');
+            }
+            const summary = await daySummarizer.summarizeSplit({
               day,
-              messages,
+              dailyMessages,
+              workMessages,
+              workRecords,
               skipPrefixes: options.recall?.skipPrefixes || [],
             });
-            if (text) archive.writeSummary(day, { text, sourceHash: result.sourceHash });
+            const dailyText = String(summary?.dailyText || '').trim();
+            const workText = String(summary?.workText || '').trim();
+            if (hasDailyMaterial && !dailyText) throw new Error('日常摘要为空');
+            if (hasWorkMaterial && !workText) throw new Error('工作摘要为空');
+            if (!dailyText) throw new Error('日常摘要为空');
+            // ADR §3.6：先写工作摘要，后写日常摘要；解析全部通过后才落盘。
+            if (hasWorkMaterial) {
+              workLog.writeSummary(day, { text: workText, sourceHash: result.sourceHash });
+            }
+            archive.writeSummary(day, { text: dailyText, sourceHash: result.sourceHash });
           }
           updated = patch({ summaryAt: now() }) || updated;
         } catch (error) {

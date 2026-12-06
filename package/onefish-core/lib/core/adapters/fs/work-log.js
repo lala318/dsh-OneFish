@@ -203,6 +203,12 @@ export function createWorkLog({
     return records.slice(0, limit).map((record) => shape(record, full));
   }
 
+  /** 读取某天全部记录（不设 limit）；供日终工作摘要的素材收口使用。 */
+  function readDay(dayInput) {
+    const day = normalizeDayKey(dayInput);
+    return readDayFile(day, {});
+  }
+
   /** 原子写工作摘要；首行记 sourceHash，与日常摘要口径一致。 */
   function writeSummary(dayInput, { text = '', sourceHash: hash = '' } = {}) {
     const day = normalizeDayKey(dayInput);
@@ -230,6 +236,7 @@ export function createWorkLog({
   return {
     append,
     read,
+    readDay,
     writeSummary,
     readSummary,
     summaryStatus,

@@ -17,20 +17,27 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-day-summary-integrat
 let now = new Date(2026, 11, 1, 12, 0, 0, 0).getTime();
 
 const prompts = [];
+let activePrompt = '';
 const sessionController = {
   async create() { return { sessionId: `summary-${prompts.length + 1}` }; },
   async rename() {},
   async prompt(request) {
     const text = request.content?.[0]?.text || '';
     assert.ok(text.trim(), 'prompt 不能是空白');
+    activePrompt = text;
     prompts.push(text);
   },
   async events() {
+    let answer = '【日常对话摘要】\n- 今天定下了召回方案\n\n【工作内容摘要】\n';
+    if (activePrompt.includes('【待分类消息】')) {
+      const ids = [...activePrompt.matchAll(/^\[([^\]]+)\]/gm)].map((match) => match[1]);
+      answer = JSON.stringify({ messages: ids.map((id) => ({ id, kind: 'daily' })) });
+    }
     return {
       records: [{
         event: {
           type: 'assistant/message',
-          data: { message: { role: 'assistant', content: [{ type: 'text', text: '- 今天定下了召回方案' }] } },
+          data: { message: { role: 'assistant', content: [{ type: 'text', text: answer }] } },
         },
       }],
     };
@@ -80,9 +87,10 @@ try {
   const result = await core.session.consolidateDay('2026-12-01');
   assert.equal(result.status, 'consolidated');
 
-  assert.equal(prompts.length, 1, '一天一段应该在一次压缩内完成');
-  assert.match(prompts[0], /^下面是 2026-12-01/);
-  assert.match(prompts[0], /我们定一下召回方案/);
+  assert.equal(prompts.length, 2, '一次分类 + 一次双段摘要');
+  assert.match(prompts[0], /【待分类消息】/);
+  assert.match(prompts[1], /【日常素材】/);
+  assert.match(prompts[1], /我们定一下召回方案/);
 
   const summary = core.archive.readSummary('2026-12-01');
   assert.equal(summary?.text, '- 今天定下了召回方案');
