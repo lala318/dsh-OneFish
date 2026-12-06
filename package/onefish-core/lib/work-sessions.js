@@ -1386,15 +1386,24 @@ export function createWorkSessionTools({
     return isolated;
   }
 
-  function visibleFor(agent) {
-    if (!workflowEnabled) return false;
+  /** preset 是否 onefish-core（主会话才能管理/查看工作数据）。 */
+  function isMainPreset(agent) {
     try {
       const presets = agentPresets();
       if (!presets || typeof presets.presetForSession !== 'function') return false;
-      return presets.presetForSession(agent?.session) === 'onefish-core';
+      return presets.presetForSession(agent?.session) === MAIN_PRESET;
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 工具可见性：work_log 只读历史记录，只要主会话就能看，不受 config.work.enabled 影响；
+   * 其余 work_* 跟工作流开关走（enabled=false 时整组隐藏）。
+   */
+  function visibleFor(agent, toolName = '') {
+    if (!isMainPreset(agent)) return false;
+    return toolName === 'work_log' ? true : workflowEnabled;
   }
 
   function register() {
@@ -1442,7 +1451,7 @@ export function createWorkSessionTools({
       return disposeListeners;
     }
     const disposers = definitions.map((definition) => tools.register(definition, {
-      when: ({ agent }) => visibleFor(agent),
+      when: ({ agent }) => visibleFor(agent, definition.name),
     }));
     logger(`工作会话工具已注册：${definitions.map((definition) => definition.name).join(', ')}`);
     return () => {
