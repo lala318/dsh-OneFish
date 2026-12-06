@@ -64,6 +64,8 @@ export function createCorePaths({ home = '', repoRoot = process.cwd() } = {}) {
     archiveDir: path.join(coreHome, 'archive'),
     archiveDaysDir: path.join(coreHome, 'archive', 'days'),
     archiveDigestsDir: path.join(coreHome, 'archive', 'digests'),
+    /** 工作记录：明细 jsonl + 日终工作摘要，跨人格共享（ADR-0010）。 */
+    workLogDir: path.join(coreHome, 'work', 'log'),
     componentsDir: path.join(coreHome, 'components'),
     /** 语义向量运行时（onnxruntime-node + bge 模型），可重装。 */
     embeddingRuntimeDir: path.join(cacheHome, 'runtime', 'onnx-embed'),
@@ -81,6 +83,7 @@ export function ensureCoreDirs(paths) {
     paths.archiveDir,
     paths.archiveDaysDir,
     paths.archiveDigestsDir,
+    paths.workLogDir,
     paths.componentsDir,
   ]) {
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
