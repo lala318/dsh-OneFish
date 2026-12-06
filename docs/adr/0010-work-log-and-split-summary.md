@@ -356,4 +356,25 @@ work_log_note(
 
 ## 实现状态
 
-未实现。本文只固化决策；实现、测试和线上验证在后续任务中进行。范围包含**日终对话分域（§3.0）与记忆整理器输入收口（§4.3）**。
+**已实现（2026-12-06），并通过单测：`cd package/onefish-core && npm test` 35 个测试文件全绿。待真机重载后再跑一次真实日终与次日开机包验证。**
+
+- §1–§2 工作记录落盘 / 写入时机：`lib/core/domain/work-log.js`、`lib/core/adapters/fs/work-log.js`；`work_log` / `work_log_note` 只对 `onefish-core` 可见（§5）；
+- §3 日终分域与双段摘要：`application/classify.js`、`application/day-summary.js`，`consolidateDay` 分类后各取所需，先写工作摘要后写日常；
+- §4.1 工作摘要记忆条目：`domain/worklog-memory.js`（id `worklog:<day>`、≤200 字、同 id 替换；写入失败只让当天 `pending`，下次只补条目）；
+- §4.2 开机包【昨日工作】一行 + 主动记忆跳过 `meta.worklog`：`application/boot-pack.js`、`adapters/fs/memory-space.js`；
+- §4.3 整理器输入收口 + `worklog:` 系统条目只读：`application/session.js`、`application/memory-consolidate.js`、`application/memory.js`。
+
+相关 commit（`self-reminders` 分支，均未 push）：
+
+| commit | 内容 |
+| --- | --- |
+| `f6a3da2` / `8a6e91f` / `1267ced` | 工作记录数据层与 `work_log*` 工具（§1–§2、§5） |
+| `015ef82` | 日终对话分域（§3.0） |
+| `29bbcb4` | 日终摘要拆成日常 / 工作双段（§3.1–§3.6） |
+| `4913ef2` / `69abac8` | 分域、双段摘要与 `summaryAt` 失败路径回归 |
+| `d788e32` | 整理器对 `worklog:` 系统条目只读（§4.1 / §4.3） |
+| `53c7b5c` | 整理器只吃日常集合 + 日终写 `worklog:<day>` 记忆条目（§4.1 / §4.3） |
+| `cd96624` | 开机包【昨日工作】一行 + 主动记忆跳过 `meta.worklog`（§4.2） |
+| `616e6cc` | force 重跑时刷新 `worklog` 记忆条目 |
+
+未验证 / 遗留：真机重载后的真实日终、次日开机包与线上 `work_log` 查询；分域质量仍需人工抽检（见上文「负面 / 风险」）。
