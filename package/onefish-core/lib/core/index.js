@@ -78,7 +78,7 @@ export function createCore({
     now,
     rolloverHour: config.rolloverHour,
   });
-  const bootPack = createBootPackService({ persona, memory, archive, config, now });
+  const bootPack = createBootPackService({ persona, memory, archive, workLog, config, now });
   const recall = createRecallService({ memory, config, logger });
   // 预热 embedding：第一次向量检索要加载本地模型，放到后台，别等第一轮召回时才卡。
   try {
@@ -99,6 +99,8 @@ export function createCore({
     workLog,
     memoryMaintenance: ({ day }) => memory.maintain({ day }),
     memoryConsolidator,
+    // worklog:<day> 记忆条目直接走当前当值角色的记忆空间（ADR-0010 §4.1）。
+    memoryAdd: (entry) => memory.add(entry),
     dayClassifier,
     daySummarizer: typeof memoryComplete === 'function'
       ? createDaySummarizer({ complete: memoryComplete, maxChars: config.digestMaxChars, logger })

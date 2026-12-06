@@ -11,8 +11,9 @@
 import { dayKeyOf, normalizeDayKey, shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { timestampText } from '../domain/timestamp.js';
-import { normalizeRecords } from '../domain/consolidation.js';
+import { buildDigest, normalizeRecords } from '../domain/consolidation.js';
 import { usableMessages } from '../domain/day-messages.js';
+import { buildWorklogMemory } from '../domain/worklog-memory.js';
 
 function safeLimit(value, fallback = 20, max = 100) {
   const n = Number(value);
@@ -29,6 +30,7 @@ export function createSessionService({
   workLog = null,
   memoryMaintenance = null,
   memoryConsolidator = null,
+  memoryAdd = null,
   dayClassifier = null,
   daySummarizer = null,
   config = DEFAULT_CONFIG,
@@ -414,7 +416,32 @@ export function createSessionService({
   }
 
   /**
-   * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要。
+   * 整理器输入收口（ADR-0010 §4.3）：只留分类结果里的「日常」集合。
+   *
+   * 分类结果带逐条 id（seq 或 mN），按 id 过滤出日常 events；没有逐条结果时
+   * 退回集合本身。工作集合与 `work/log/<day>.jsonl` 都不进整理器。
+   */
+  function dailyEventsOf(classified) {
+    const rows = Array.isArray(classified?.messages) ? classified.messages : [];
+    if (rows.length) {
+      const dailyIds = new Set((Array.isArray(classified?.dailyIds) ? classified.dailyIds : []).map(String));
+      return rows
+        .filter((row) => row?.kind === 'daily' || dailyIds.has(String(row?.id)))
+        .map((row) => ({
+          ...(row?.message && typeof row.message === 'object' ? row.message : {}),
+          id: String(row?.id ?? ''),
+        }));
+    }
+    return (Array.isArray(classified?.daily) ? classified.daily : [])
+      .filter((message) => message && typeof message === 'object')
+      .map((message, index) => ({
+        ...message,
+        id: String(message?.seq || `m${index + 1}`),
+      }));
+  }
+
+  /**
+   * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要 → 工作记忆条目。
    *
    * 关键约束：`consolidated` 只能最后写。派生步骤各自用时间戳记账，失败就把整天
    * 退回 pending，交给 runPending 重试；已经在旧版本里被标成 consolidated 的天，
@@ -477,8 +504,8 @@ export function createSessionService({
           classificationFailed = true;
           failures.push(`对话分域：${String(error?.message ?? error)}`);
         }
-      } else if (result.count > 0 && daySummarizer) {
-        // 直接装配、没有分域器的旧路径：把全部可用消息按日常处理，不额外调用模型。
+      } else if (result.count > 0) {
+        // 没有分域器的旧装配：没有域可分，全部可用消息按日常处理，不额外调用模型。
         classified = {
           daily: usableMessages(normalizeRecords(records), { skipPrefixes: options.recall?.skipPrefixes || [] }),
           work: [],
@@ -486,6 +513,8 @@ export function createSessionService({
       }
       const dailyMessages = classified?.daily || [];
       const workMessages = classified?.work || [];
+      // 整理器只吃日常集合（ADR-0010 §4.3）；分类失败时这一份也不成立。
+      const dailyEvents = classificationFailed ? [] : dailyEventsOf(classified);
       const workRecords = classificationFailed ? [] : readWorkRecords(day);
       const hasDailyMaterial = dailyMessages.length > 0;
       const hasWorkMaterial = workMessages.length > 0 || workRecords.length > 0;
@@ -499,13 +528,25 @@ export function createSessionService({
         }
       }
       if (!classificationFailed && memoryConsolidator && !consolidateDone) {
-        try {
-          const digest = archive?.readDigest ? archive.readDigest(day) : '';
-          const events = archive?.readDay ? archive.readDay(day) : [];
-          await memoryConsolidator({ day, digest, events, sessionId: entry.sessionId });
+        // ADR-0010 §4.3：整理器只吃日常集合，digest 由日常 events 用 buildDigest
+        // 重拼，不再读整天 digest 文件；工作集合与 work/log/<day>.jsonl 都不进这里。
+        if (!dailyEvents.length) {
+          // 当天没有日常素材（只有工作、或压根没消息）：不调模型，记一笔完成，
+          // 免得每次 pending 重跑都空跑一次整理器。
           updated = patch({ memoryConsolidatedAt: now() }) || updated;
-        } catch (error) {
-          failures.push(`记忆提炼：${String(error?.message ?? error)}`);
+        } else {
+          try {
+            const digest = buildDigest({
+              day,
+              sessionId: entry.sessionId,
+              messages: dailyEvents,
+              sourceHash: result.sourceHash,
+            });
+            await memoryConsolidator({ day, digest, events: dailyEvents, sessionId: entry.sessionId });
+            updated = patch({ memoryConsolidatedAt: now() }) || updated;
+          } catch (error) {
+            failures.push(`记忆提炼：${String(error?.message ?? error)}`);
+          }
         }
       }
       if (!classificationFailed && daySummarizer && archive && result.count === 0 && !updated.summaryAt) {
@@ -553,6 +594,25 @@ export function createSessionService({
           logger(`日摘要压缩失败 ${day}：${message}`);
           archive.writeSummaryError?.(day, message);
           failures.push(`日摘要：${message}`);
+        }
+      }
+
+      // 工作摘要压成一条 ≤200 字的 active 记忆（ADR-0010 §4.1）：id 固定
+      // worklog:<day>，同 id 重复写入是替换。当天没有工作记录就不写；
+      // 条目写入失败只让当天 pending，下次重跑时摘要已 summaryAt、不再重写，
+      // 只补这一条（ADR §3.6）。
+      if (!classificationFailed && memoryAdd && workRecords.length && updated.summaryAt && !updated.workMemoryAt) {
+        try {
+          const workSummary = workLog && typeof workLog.readSummary === 'function'
+            ? workLog.readSummary(day)
+            : null;
+          const entry = workSummary?.text ? buildWorklogMemory({ day, text: workSummary.text }) : null;
+          if (entry) {
+            memoryAdd(entry);
+            updated = patch({ workMemoryAt: now() }) || updated;
+          }
+        } catch (error) {
+          failures.push(`工作记忆：${String(error?.message ?? error)}`);
         }
       }
 
