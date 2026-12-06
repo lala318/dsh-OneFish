@@ -72,9 +72,15 @@ export function distillDay(messages = [], { maxChars = 1200, skipPrefixes = [] }
 /**
  * 【昨日工作】一行（ADR-0010 §4.2）。
  *
- * 数据源只有 work/log/<day>.jsonl 的记录，不读工作摘要全文；状态只统计
- * done / failed / stopped（其余按 failed 计，与 finalizeSession 的映射一致）。
- * 整行 ≤maxChars，超长截断加「…」；没有记录时返回空串，调用方一个块都不 push。
+ * 数据源只有 work/log/<day>.jsonl 的记录，不读工作摘要全文。
+ *
+ * 计数口径：**一条记录 = 一个 worker 的一个 turn**，所以先按 sessionId 归并成
+ * worker，每个 worker 只算一个，状态 / 标题取该 worker 最新 turn（at 最大）的；
+ * 三个桶只统计归并后的 worker（其余状态按 failed 计，与 finalizeSession 的映射
+ * 一致）。`source === 'manual'` 或没有 sessionId 的记录不是 worker，不进三个桶，
+ * 单列 `+ manual m`；m 为 0 时这段不出现。
+ *
+ * 整行 ≤maxChars，超长截断加「…」；没有任何记录时返回空串，调用方一个块都不 push。
  *
  * @param {Array<object>} records 当天工作记录
  * @param {{maxChars?: number}} [options]
@@ -83,16 +89,40 @@ export function distillDay(messages = [], { maxChars = 1200, skipPrefixes = [] }
 export function yesterdayWorkLine(records = [], { maxChars = WORK_LINE_MAX_CHARS } = {}) {
   const rows = (Array.isArray(records) ? records : []).filter((row) => row && typeof row === 'object');
   if (!rows.length) return '';
-  const done = rows.filter((row) => String(row.status) === 'done').length;
-  const stopped = rows.filter((row) => String(row.status) === 'stopped').length;
-  const failed = rows.length - done - stopped;
-  // 「最后一条」按 at 取最新；时间相同取文件里靠后的一条。
-  let last = rows[0];
+
+  const workers = new Map();
+  const manuals = [];
   for (const row of rows) {
-    if ((Number(row.at) || 0) >= (Number(last.at) || 0)) last = row;
+    const sessionId = String(row.sessionId ?? '').trim();
+    const isManual = String(row.source ?? '') === 'manual' || !sessionId;
+    if (isManual) {
+      manuals.push(row);
+      continue;
+    }
+    // at 越大越新；时间相同取文件里靠后的那条。
+    const current = workers.get(sessionId);
+    if (!current || (Number(row.at) || 0) >= (Number(current.at) || 0)) workers.set(sessionId, row);
+  }
+
+  const latest = [...workers.values()];
+  const done = latest.filter((row) => String(row.status) === 'done').length;
+  const stopped = latest.filter((row) => String(row.status) === 'stopped').length;
+  const failed = latest.length - done - stopped;
+  const manualCount = manuals.length;
+
+  // 「最后」取最新 worker turn；只有 manual 记录时退回最新 manual。
+  let last = null;
+  for (const row of latest) {
+    if (!last || (Number(row.at) || 0) >= (Number(last.at) || 0)) last = row;
+  }
+  if (!last) {
+    for (const row of manuals) {
+      if (!last || (Number(row.at) || 0) >= (Number(last.at) || 0)) last = row;
+    }
   }
   const title = oneLine(last?.title || last?.task || '（无标题）', 60);
-  const line = `【昨日工作】${rows.length} 个 worker（done ${done} / failed ${failed} / stopped ${stopped}），最后：${title}`;
+  const manualPart = manualCount > 0 ? `，+ manual ${manualCount}` : '';
+  const line = `【昨日工作】${latest.length} 个 worker（done ${done} / failed ${failed} / stopped ${stopped}${manualPart}），最后：${title}`;
   const limit = Math.max(1, Number(maxChars) || WORK_LINE_MAX_CHARS);
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
 }

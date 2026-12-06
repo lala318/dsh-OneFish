@@ -211,7 +211,7 @@
 
 - 在【昨天 `<day>`】段之后、【近期档案】之前，插入一行「昨日工作」；
 - 数据源是 `work/log/<yesterday>.jsonl` 的当天记录，不读工作摘要全文；
-- 格式：`【昨日工作】N 个 worker（done a / failed b / stopped c），最后：<最后一条标题>`；整行压成一行，总长 ≤80 字，超长截断加 `…`；
+- 格式：`【昨日工作】N 个 worker（done a / failed b / stopped c[，+ manual m]），最后：<最新标题>`；N 按 `sessionId` 归并（一条记录 = 一个 worker 的一个 turn，同一个 worker 多个 turn 只算一个，状态与标题取最新 turn），`source: 'manual'` 或没有 `sessionId` 的记录不进三个桶、单列 `+ manual m`（m=0 时这段不出现）；整行压成一行，总长 ≤80 字，超长截断加 `…`；
 - 昨天没有任何工作记录时**不 push 任何块**：不多出空行、不多出标题；
 - 开机包仍然受 `bootMaxChars` 约束；这一行计入预算，细节一律用 `work_log` 查；
 - 【主动记忆】渲染时跳过 `meta.worklog === true` 的条目，否则同一份工作摘要会在主动记忆块里再出现一次，既违反「只加一行」，又占掉 500 字的 active 块预算；该条目仍可被 `memory_search` 和每轮召回命中。
