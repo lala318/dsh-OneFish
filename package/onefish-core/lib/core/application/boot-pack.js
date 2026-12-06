@@ -2,11 +2,13 @@
  * 每日开机包：新日会话的显式上下文。
  *
  * 只拼文本，不写会话；由宿主通过 DSH developer/message 注入到日会话。
- * 内容优先级：核心记忆 → 人格卡 → 主动记忆 → 昨日摘要 → 近期档案 → 使用说明。
+ * 内容优先级：核心记忆 → 人格卡 → 主动记忆 → 昨日摘要 → 昨日工作 → 近期档案 → 使用说明。
  */
 import { shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { usableMessages } from '../domain/day-messages.js';
+
+const WORK_LINE_MAX_CHARS = 80;
 
 function truncate(text, max) {
   const value = String(text || '').trim();
@@ -67,7 +69,35 @@ export function distillDay(messages = [], { maxChars = 1200, skipPrefixes = [] }
   return [header, ...picked.map((item) => item.line)].join('\n');
 }
 
-export function createBootPackService({ persona, memory, archive, config = DEFAULT_CONFIG, now = () => Date.now() } = {}) {
+/**
+ * 【昨日工作】一行（ADR-0010 §4.2）。
+ *
+ * 数据源只有 work/log/<day>.jsonl 的记录，不读工作摘要全文；状态只统计
+ * done / failed / stopped（其余按 failed 计，与 finalizeSession 的映射一致）。
+ * 整行 ≤maxChars，超长截断加「…」；没有记录时返回空串，调用方一个块都不 push。
+ *
+ * @param {Array<object>} records 当天工作记录
+ * @param {{maxChars?: number}} [options]
+ * @returns {string}
+ */
+export function yesterdayWorkLine(records = [], { maxChars = WORK_LINE_MAX_CHARS } = {}) {
+  const rows = (Array.isArray(records) ? records : []).filter((row) => row && typeof row === 'object');
+  if (!rows.length) return '';
+  const done = rows.filter((row) => String(row.status) === 'done').length;
+  const stopped = rows.filter((row) => String(row.status) === 'stopped').length;
+  const failed = rows.length - done - stopped;
+  // 「最后一条」按 at 取最新；时间相同取文件里靠后的一条。
+  let last = rows[0];
+  for (const row of rows) {
+    if ((Number(row.at) || 0) >= (Number(last.at) || 0)) last = row;
+  }
+  const title = oneLine(last?.title || last?.task || '（无标题）', 60);
+  const line = `【昨日工作】${rows.length} 个 worker（done ${done} / failed ${failed} / stopped ${stopped}），最后：${title}`;
+  const limit = Math.max(1, Number(maxChars) || WORK_LINE_MAX_CHARS);
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+}
+
+export function createBootPackService({ persona, memory, archive, workLog = null, config = DEFAULT_CONFIG, now = () => Date.now() } = {}) {
   const options = { ...DEFAULT_CONFIG, ...config };
 
   /**
@@ -110,6 +140,16 @@ export function createBootPackService({ persona, memory, archive, config = DEFAU
     return { yesterday, source: section.source, chars: section.text.length, summary };
   }
 
+  /** 昨天的工作记录：只读明细；读不到就当没有，不影响开机包其它段。 */
+  function yesterdayWork(yesterday) {
+    try {
+      if (typeof workLog?.readDay !== 'function') return '';
+      return yesterdayWorkLine(workLog.readDay(yesterday) || []);
+    } catch {
+      return '';
+    }
+  }
+
   function build({ day, workspace = null } = {}) {
     const currentDay = String(day || '').trim();
     if (!currentDay) throw new Error('boot pack requires day');
@@ -133,6 +173,10 @@ export function createBootPackService({ persona, memory, archive, config = DEFAU
     if (yesterdayText) {
       blocks.push(`【昨天 ${yesterday}】\n${yesterdayText}`);
     }
+
+    // ADR-0010 §4.2：昨天有工作记录才加这一行，没有就一个块都不 push。
+    const workLine = yesterdayWork(yesterday);
+    if (workLine) blocks.push(workLine);
 
     const recent = (archive?.listDays?.() || [])
       .filter((item) => item < currentDay)

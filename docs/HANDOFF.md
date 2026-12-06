@@ -17,7 +17,7 @@
 
 ```powershell
 cd C:\Users\lala\.dsh\OneFish\package\onefish-core
-npm test          # 29 个测试文件
+npm test          # 35 个测试文件
 npm run doctor    # 线上体检
 ```
 
@@ -39,10 +39,11 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 ## 2. 当前状态（已验证）
 
 - `npm run doctor`：**11 通过 / 0 异常**。
-- `npm test`：**29 个文件全绿**。
+- `npm test`：**35 个文件全绿**（2026-12-06 本机实测；含 B1/B2 新增的 `day-worklog-memory` / `boot-work-line`）。
 - 记忆/档案：以 `npm run doctor` 输出为准。2026-12-04 16:00 前后快照：记忆共 627 条（core 11 / active 544 / knowledge 61，另有非 active 的 live 条目）、档案 21 天。
 - 会话索引：active day `2026-12-04`，21 条 recent 全部 `consolidated`。
 - 日摘要：`2026-11-30` ~ `2026-12-03` 有；`11-28`、`11-29` 没有（见 §4.2）。
+- 日终分域与工作记录（2026-12-06，B1+B2，单测覆盖）：日终先按条分「日常/工作」，整理器只吃日常集合，摘要一次调用产出两段并先写工作摘要；工作摘要压成 `worklog:<day>` 一条 active 记忆；开机包在【昨天】后加一行 `【昨日工作】`。详见 ADR-0010 与 §4.5。**本轮只重跑了 `npm test`**；`npm run doctor` 仍以 12-04 快照为准，真实日终未验证。
 - 上下文注入：**已线上验证**。12-04 日会话日志实测 `{"onefish-boot":1,"onefish-time":20,"onefish-recall":17,"onefish-work":8}`（计数随会话继续增长，以 §6 的 zstd 脚本实测为准）。
 - 工作会话：**已实际派工**——`Work · 派工链路验证（只读）` 完成并通知；registry 在 `state/work-sessions.json`。`config.json` 没有显式 `work` 段，跑默认值（enabled / maxActive=2 / waitMaxMs=90000 / notifyOwner=true）。
 - 线上组件：`bili`、`self-reminder` 作为**子组件**装载成功。
@@ -115,7 +116,10 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **补漏（已实现 2026-12-05，待重载验证）**：`register()` 订阅 `tools/change`，并对 `ctx.agents.list()` 里命中 `onefish-work` 的存量 agent 回填一次（堵「加载前已存活」）；每次只把**新增**的工具名交给 `restrict`（差集，不重发全名单），MCP 重连后新注册的名字由下一次工具事件补摘（堵「新工具漏出」）；`sweeping` 挡住 `restrict` 自己触发的同步重入，先记账再 `restrict`、抛错时回滚这一批以便下次事件重试；非 `onefish-work` 会话连工具清单都不读。机制、源码行号、方案对比与未确认项见 `docs/work-isolation-gaps.md`。
 - **管理权（2026-12-05，待重载验证）**：`requireMainCaller()` 按 `presetIdOf(exec.agent) === 'onefish-core'` 验身份，不再要求 `ownerSessionId` 相同；`work_status` / `session_list` 无参时列全部 worker；`noticeTarget()` 的回退链是「当前活跃日会话 → 出处会话 → pendingNotice」。测试见 `test/work-sessions.test.mjs` 的管理权段。
 - **模型选择（已实现 2026-12-05，待重载验证）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
-- **工作记录（草案，待主人拍板）**：设计见 `docs/work-log-design.md`；推荐方案 C（明细进 `work/log.jsonl`，日终压一条进记忆）。**关键前提**：记忆的 `space` 字段在注入路径上没有被过滤（`coreBlock` / `activeBlock` / `memory.search` / `recallCandidates` / MCP 工具都不看 space），所以不能直接把工作流水写成 `space:'work'` 的 active 条目。
+- **工作记录（已实现 2026-12-06，单测覆盖）**：设计见 `docs/adr/0010-work-log-and-split-summary.md`。明细落 `<数据根>/work/log/<day>.jsonl`（append-only；规则在 `lib/core/domain/work-log.js`，读写在 `lib/core/adapters/fs/work-log.js`），日终工作摘要写同目录 `<day>.summary.md`；`work_log` / `work_log_note` 只对 `onefish-core` 可见。
+- **日终顺序（已实现 2026-12-06）**：分类（`application/classify.js`）→ 记忆维护 → 记忆整理器（只吃日常集合，digest 用 `buildDigest` 重拼）→ 双段摘要（一次调用，先写工作摘要后写日常）→ 把工作摘要压成 `worklog:<day>` 一条 ≤200 字 active 记忆（`domain/worklog-memory.js`）。条目写失败只让当天 `pending`，下次重跑不重写摘要、只补条目（索引 `workMemoryAt` 记账）。
+- **开机包（已实现 2026-12-06）**：【昨天】之后加一行 `【昨日工作】N 个 worker（done a / failed b / stopped c），最后：<标题>`，数据只读 `<yesterday>.jsonl`，整行 ≤80 字；昨天无记录不 push。主动记忆块跳过 `meta.worklog === true` 的条目（`activeBlock`），该条目仍进 list / `memory_search` / 每轮召回。
+- **未验证**：真机重载后跑一次真实日终与第二次开机包（本轮只有 `npm test`，`npm run doctor` 没重跑）；跨角色查历史目前只有 `work_log` 工具，没有 UI。
 
 ## 5. 不要踩的坑
 
@@ -133,6 +137,9 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 12. **`agent.followup()` 必须传完整 `UserMessage`**：`id` + `role: 'user'` + `content` + `source`。缺 `role` 的 `user/message` 在 append 时不报错（`dsh-session` 只在加载/adopt 时校验消息形态），重载会话才报 `stored session … failed validation: message must have role "user"`；profile 里的 `dsh-context` 只会补 `id`、不补 `role`，别依赖。**DSH 的 `followup` README 示例只写 `content/source`，不要照抄**；按 `lib/context-injector.js` 的 `contextMessage()` 造型写，`test/work-sessions.test.mjs` 有 payload 断言。
 13. **`space` 不参与注入过滤**：往记忆里写非 `master` 空间的条目，只要 `tier` 是 `core`/`active`，照样进开机包和每轮召回。要隔离得改读路径，别指望 `space` 字段。
 14. **MCP 尾巴的真身**：worker 系统提示词里的「MCP 相关段落」不是 server instructions（三个 server 都没声明 instructions），而是 `dsh-mcp-resources` 的 `## MCP resource servers` 名单段；把 MCP 行挪进 preset 能根治，但会让 `standard` 失去全部 MCP、preset 挂坏连 core 会话都建不出来，动手前先读 `docs/mcp-preset-isolation.md` §7。
+15. **日终整理器只吃日常集合**：`consolidateDay` 按分类结果（逐条 id / `dailyIds`）过滤 events，digest 用 `buildDigest` 从这些事件重拼；工作对话与 `work/log/<day>.jsonl` 都不进整理器。分类失败时整理器、摘要一起跳过、当天 `pending`；改分域或整理器输入时别把工作集合漏回去（`test/day-worklog-memory.test.mjs` 有断言）。
+16. **`worklog:<day>` 是系统条目**：日终写入（`domain/worklog-memory.js`），id 固定、同 id 写入即替换；`activeBlock()` 跳过 `meta.worklog === true`，但它仍进 list / `memory_search` / 每轮召回。整理器对 `worklog:` 前缀只读：`validateConsolidateOps` 拒绝、`applyConsolidateOps` 与 `memory.applyConsolidation` 跳过（`worklog-entry-readonly`）。写记忆时别把 `meta` 丢了，否则工作摘要会重新挤进【主动记忆】。
+17. **开机包【昨日工作】只读 jsonl 明细**：不要改成读 `<day>.summary.md`（会撑掉 80 字和 `bootMaxChars` 预算），也不要按 `state/work-sessions.json` 统计（有 60 条裁剪）；整行截断在 `application/boot-pack.js` 的 `yesterdayWorkLine`，昨天无记录时一个块都不 push。
 
 ## 6. 验证与排查
 
