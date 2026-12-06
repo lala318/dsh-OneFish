@@ -68,6 +68,8 @@ function normalizeEntry(entry) {
     memoryMaintainedAt: Number(entry.memoryMaintainedAt || 0),
     memoryConsolidatedAt: Number(entry.memoryConsolidatedAt || 0),
     summaryAt: Number(entry.summaryAt || 0),
+    // 工作摘要压成的 worklog:<day> 记忆条目；失败只让当天 pending，下次只补这条。
+    workMemoryAt: Number(entry.workMemoryAt || 0),
     archivedAt: Number(entry.archivedAt || 0),
     retiredAt: Number(entry.retiredAt || 0),
     lastError: typeof entry.lastError === 'string' ? entry.lastError : '',
