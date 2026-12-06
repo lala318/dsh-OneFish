@@ -80,6 +80,8 @@ export function createWorkLog({
   logger = () => {},
   now = () => Date.now(),
   rolloverHour = DEFAULT_ROLLOVER_HOUR,
+  /** 写文件的注入点（测试用异步假实现验证串行化）；默认同步追加，行为不变。 */
+  appendFile = fs.appendFileSync,
 } = {}) {
   if (!paths || typeof paths !== 'object') throw new Error('paths is required');
   const dir = String(paths.workLogDir || '').trim() || path.join(String(paths.home || ''), 'work', 'log');
@@ -112,7 +114,8 @@ export function createWorkLog({
     return normalizeRecord(record, { now: now(), rolloverHour: hour });
   }
 
-  function appendNow(record) {
+  /** 同步/异步写都可以：队列等它 settle 后才开始下一条。 */
+  async function appendNow(record) {
     const normalized = normalizeForWrite(record);
     ensureDir(dir);
     const file = dayFile(normalized.day);
@@ -120,7 +123,7 @@ export function createWorkLog({
       logger(`工作记录已存在，跳过：${normalized.id}`);
       return { skipped: true, record: normalized, path: file };
     }
-    fs.appendFileSync(file, `${JSON.stringify(normalized)}\n`, 'utf8');
+    await appendFile(file, `${JSON.stringify(normalized)}\n`, 'utf8');
     return { skipped: false, record: normalized, path: file };
   }
 

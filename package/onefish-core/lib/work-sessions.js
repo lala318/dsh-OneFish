@@ -788,13 +788,16 @@ export function createWorkSessionTools({
   }
 
   /** work_log 的一行输出；full=true 时带完整 summary 与 openItems，仍压成一行。 */
-  function workLogLine(record) {
+  function workLogLine(record, full = false) {
     const project = record?.project && typeof record.project === 'object' ? record.project : {};
     const model = record?.model && typeof record.model === 'object' ? record.model : {};
     const projectName = String(project.name || '').trim()
       || (project.root ? path.basename(String(project.root)) : '')
       || '-';
-    const summary = clip(String(record?.summary || ''), 500) || '-';
+    // full 时用存盘全文（auto 500 / manual 1200），非 full 仍只给 120 字预览。
+    const summary = (full
+      ? String(record?.summary || '').trim()
+      : clip(String(record?.summary || ''), 500)) || '-';
     const head = [
       record?.day || '',
       projectName,
@@ -1225,7 +1228,8 @@ export function createWorkSessionTools({
           full: args.full === true,
         });
         if (!Array.isArray(rows) || !rows.length) return '（没有匹配的工作记录）';
-        return rows.map((record) => workLogLine(record)).join('\n');
+        const full = args.full === true;
+        return rows.map((record) => workLogLine(record, full)).join('\n');
       },
     ),
     tool(
