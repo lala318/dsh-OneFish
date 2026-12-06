@@ -19,6 +19,7 @@ import { createSessionIndexStore } from './adapters/fs/session-index.js';
 import { createPersonaService } from './application/persona.js';
 import { createMemoryService } from './application/memory.js';
 import { createSessionService } from './application/session.js';
+import { createDayClassifier } from './application/classify.js';
 import { createDaySummarizer } from './application/day-summary.js';
 import { createArchiveService } from './adapters/fs/archive.js';
 import { createWorkLog } from './adapters/fs/work-log.js';
@@ -86,14 +87,19 @@ export function createCore({
     }, 2000);
     if (typeof warm.unref === 'function') warm.unref();
   } catch {}
+  const dayClassifier = typeof memoryComplete === 'function'
+    ? createDayClassifier({ complete: memoryComplete, logger })
+    : null;
   const session = createSessionService({
     sessionIndex,
     adapter: sessionAdapter,
     archive,
     bootPack,
     recall,
+    workLog,
     memoryMaintenance: ({ day }) => memory.maintain({ day }),
     memoryConsolidator,
+    dayClassifier,
     daySummarizer: typeof memoryComplete === 'function'
       ? createDaySummarizer({ complete: memoryComplete, maxChars: config.digestMaxChars, logger })
       : null,
