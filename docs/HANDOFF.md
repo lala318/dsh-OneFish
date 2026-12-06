@@ -118,7 +118,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **模型选择（已实现 2026-12-05，待重载验证）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
 - **工作记录（已实现 2026-12-06，单测覆盖）**：设计见 `docs/adr/0010-work-log-and-split-summary.md`。明细落 `<数据根>/work/log/<day>.jsonl`（append-only；规则在 `lib/core/domain/work-log.js`，读写在 `lib/core/adapters/fs/work-log.js`），日终工作摘要写同目录 `<day>.summary.md`；`work_log` / `work_log_note` 只对 `onefish-core` 可见。
 - **日终顺序（已实现 2026-12-06）**：分类（`application/classify.js`）→ 记忆维护 → 记忆整理器（只吃日常集合，digest 用 `buildDigest` 重拼）→ 双段摘要（一次调用，先写工作摘要后写日常）→ 把工作摘要压成 `worklog:<day>` 一条 ≤200 字 active 记忆（`domain/worklog-memory.js`）。条目写失败只让当天 `pending`，下次重跑不重写摘要、只补条目（索引 `workMemoryAt` 记账）。
-- **开机包（已实现 2026-12-06）**：【昨天】之后加一行 `【昨日工作】N 个 worker（done a / failed b / stopped c），最后：<标题>`，数据只读 `<yesterday>.jsonl`，整行 ≤80 字；昨天无记录不 push。主动记忆块跳过 `meta.worklog === true` 的条目（`activeBlock`），该条目仍进 list / `memory_search` / 每轮召回。
+- **开机包（已实现 2026-12-06）**：【昨天】之后加一行 `【昨日工作】N 个 worker（done a / failed b / stopped c[，+ manual m]），最后：<标题>`，数据只读 `<yesterday>.jsonl`，整行 ≤80 字；`N` 按 `sessionId` 归并（同一 worker 多 turn 只算一个，状态/标题取最新 turn），`source=manual` 或无 `sessionId` 的记录单列 `+ manual m`、不进三个桶；昨天无记录不 push。主动记忆块跳过 `meta.worklog === true` 的条目（`activeBlock`），该条目仍进 list / `memory_search` / 每轮召回。
 - **未验证**：真机重载后跑一次真实日终与第二次开机包（本轮只有 `npm test`，`npm run doctor` 没重跑）；跨角色查历史目前只有 `work_log` 工具，没有 UI。
 
 ## 5. 不要踩的坑
@@ -139,7 +139,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 14. **MCP 尾巴的真身**：worker 系统提示词里的「MCP 相关段落」不是 server instructions（三个 server 都没声明 instructions），而是 `dsh-mcp-resources` 的 `## MCP resource servers` 名单段；把 MCP 行挪进 preset 能根治，但会让 `standard` 失去全部 MCP、preset 挂坏连 core 会话都建不出来，动手前先读 `docs/mcp-preset-isolation.md` §7。
 15. **日终整理器只吃日常集合**：`consolidateDay` 按分类结果（逐条 id / `dailyIds`）过滤 events，digest 用 `buildDigest` 从这些事件重拼；工作对话与 `work/log/<day>.jsonl` 都不进整理器。分类失败时整理器、摘要一起跳过、当天 `pending`；改分域或整理器输入时别把工作集合漏回去（`test/day-worklog-memory.test.mjs` 有断言）。
 16. **`worklog:<day>` 是系统条目**：日终写入（`domain/worklog-memory.js`），id 固定、同 id 写入即替换；`activeBlock()` 跳过 `meta.worklog === true`，但它仍进 list / `memory_search` / 每轮召回。整理器对 `worklog:` 前缀只读：`validateConsolidateOps` 拒绝、`applyConsolidateOps` 与 `memory.applyConsolidation` 跳过（`worklog-entry-readonly`）。写记忆时别把 `meta` 丢了，否则工作摘要会重新挤进【主动记忆】。
-17. **开机包【昨日工作】只读 jsonl 明细**：不要改成读 `<day>.summary.md`（会撑掉 80 字和 `bootMaxChars` 预算），也不要按 `state/work-sessions.json` 统计（有 60 条裁剪）；整行截断在 `application/boot-pack.js` 的 `yesterdayWorkLine`，昨天无记录时一个块都不 push。
+17. **开机包【昨日工作】只读 jsonl 明细**：不要改成读 `<day>.summary.md`（会撑掉 80 字和 `bootMaxChars` 预算），也不要按 `state/work-sessions.json` 统计（有 60 条裁剪）；整行截断在 `application/boot-pack.js` 的 `yesterdayWorkLine`，昨天无记录时一个块都不 push。**计数按 `sessionId` 归并**：一条记录只是一个 worker 的一个 turn，同一 worker 多轮不能重复计数；`source=manual` / 无 `sessionId` 单列 `+ manual m`，不进 done/failed/stopped。
 
 ## 6. 验证与排查
 
