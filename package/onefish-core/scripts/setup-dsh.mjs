@@ -5,7 +5,8 @@
  *   node scripts/setup-onefish-core.mjs [profile]
  *
  * 安装 OneFish Core 作为唯一顶层OneFish DSH插件，并清理旧组件顶层bundle。
- * B站等组件由Core内部注册；各组件的MCP server仍由组件安装器单独配置。
+ * B站等组件由Core内部注册；三条 MCP server 只挂在 onefish-core preset 里，
+ * 本脚本不再往 profile 写 MCP 段，只清理旧版本残留。
  * 不删除旧 surfcore 注册；重启 DSH 后两个插件并存，便于回退。
  */
 import fs from 'node:fs';
@@ -18,6 +19,9 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const BUNDLE = 'onefish-core';
 const CHILD_BUNDLES = ['onefish-component-bili', 'onefish-component-self-reminder'];
+// 旧版本 setup 写进 profile 的 MCP 标记：core 作为总入口，一并清掉两个组件的旧段。
+const LEGACY_MCP_MARKERS = ['onefish-component-web-search', 'onefish-core', ...CHILD_BUNDLES];
+const MCP_PRESET_NOTE = 'MCP 已迁移到 onefish-core preset（presets/onefish-core.patch.yml），不再写入 profile；这里只清理旧版本残留的 MCP 段。';
 const dryRun = process.argv.includes('--dry-run') || process.argv.includes('-n');
 
 function log(message) {
@@ -82,21 +86,6 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
-function findNodeExe() {
-  const candidates = [
-    process.env.DSH_NODE,
-    path.join(DSH_HOME, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe'),
-    process.execPath,
-  ].filter(Boolean);
-  return candidates.find((candidate) => {
-    try { return fs.existsSync(candidate) && /node(\.exe)?$/i.test(candidate); } catch { return false; }
-  }) || process.execPath;
-}
-
-function yamlQuote(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
-}
-
 function patchProfilePackage(profileDir, linkDir) {
   const file = path.join(profileDir, 'package.json');
   const pkg = readJson(file, null) || {
@@ -141,7 +130,7 @@ function patchProfilePackage(profileDir, linkDir) {
 }
 
 /**
- * 删掉已下线组件的 MCP 段（例如旧的 web-search），可重复执行。
+ * 删掉旧版本 setup 写进 profile 的 MCP 段（web-search / core / 两个组件），可重复执行。
  * 只认 setup 脚本自己写的 BEGIN/END 标记，不碰其他配置。
  */
 function stripLegacyMcpBlock(text, marker) {
@@ -156,48 +145,31 @@ function stripLegacyMcpBlock(text, marker) {
     .replace(/\s+$/g, '');
 }
 
-function patchProfileMcp(profileDir) {
+/**
+ * 清理旧版本写进 profile 的 MCP 段，可重复执行。
+ *
+ * 阶段 B 起三条 MCP 只挂在 onefish-core preset（presets/onefish-core.patch.yml）里，
+ * 全局不再注册；这里保留清理，让老机器升级后跑一次 setup 就能自动去掉残留段。
+ */
+function cleanupProfileMcp(profileDir) {
   const file = path.join(profileDir, 'cordis.patch.yml');
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch {}
   if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-  // 旧的自定义 web-search MCP 已由 DSH 原生 web 工具取代，顺手清理。
-  text = stripLegacyMcpBlock(text, 'onefish-component-web-search');
-
-  const begin = '# === onefish-core MCP BEGIN ===';
-  const end = '# === onefish-core MCP END ===';
-  const blockRe = /# === onefish-core MCP BEGIN ===[\s\S]*?# === onefish-core MCP END ===\r?\n?/m;
-  text = text.replace(blockRe, '').replace(/\s+$/g, '');
-
-  const nodeExe = findNodeExe();
-  const mcpEntry = path.join(PACKAGE_ROOT, 'lib', 'mcp-core.mjs');
-  if (!fs.existsSync(mcpEntry)) fatal(`找不到 MCP 入口：${mcpEntry}`);
-
-  const block = [
-    begin,
-    '- insert:',
-    '    - id: mcp-onefish-core',
-    "      name: '@deepseek-ai/dsh-mcp-client'",
-    '      config:',
-    '        serverName: onefish-core',
-    '        transport: stdio',
-    `        command: ${yamlQuote(nodeExe)}`,
-    '        args:',
-    `          - ${yamlQuote(mcpEntry)}`,
-    '        toolCallTimeoutMs: 120000',
-    end,
-    '',
-  ].join('\n');
-
-  const next = `${text ? `${text}\n\n` : ''}${block}`;
+  // 旧的自定义 web-search MCP 已由 DSH 原生 web 工具取代；两个组件的 MCP 也已迁进 preset。
+  const next = LEGACY_MCP_MARKERS.reduce((value, marker) => stripLegacyMcpBlock(value, marker), text);
+  log(MCP_PRESET_NOTE);
+  if (next === text) {
+    log(`profile 里没有旧的 MCP 段：${file}`);
+    return;
+  }
   if (dryRun) {
-    log(`将更新profile MCP：${file}`);
-    console.log(block);
+    log(`将清理 profile 里旧的 MCP 段：${file}`);
     return;
   }
   backupFile(file);
   fs.writeFileSync(file, next, 'utf8');
-  log(`profile MCP 已写入：${file}`);
+  log(`已清理 profile 里旧的 MCP 段：${file}`);
 }
 
 const setupArgs = process.argv.slice(2);
@@ -230,7 +202,7 @@ log(`插件：${pluginDir}`);
 const installLink = ensureDirLink(path.join(DSH_HOME, 'plugins', BUNDLE), pluginDir, 'bundle install link');
 ensureDirLink(path.join(profileDir, 'node_modules', BUNDLE), installLink, 'profile node_modules link');
 patchProfilePackage(profileDir, installLink);
-patchProfileMcp(profileDir);
+cleanupProfileMcp(profileDir);
 
 log('');
 log('注册完成。下一步：');

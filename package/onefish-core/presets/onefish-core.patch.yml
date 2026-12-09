@@ -87,6 +87,49 @@
               fetch: false
               searchTimeoutMs: 60000
 
+          # MCP server 挂进 preset scope：只有 OneFish Core 会话才连、才看得见工具。
+          # profile 顶层已无同名三段，MCP 只挂在这个 preset 里。
+          - id: mcp-onefish-core
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: onefish-core
+              transport: stdio
+              command: 'C:\Users\lala\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              args:
+                - 'C:\Users\lala\.dsh\OneFish\package\onefish-core\lib\mcp-core.mjs'
+              toolCallTimeoutMs: 120000
+              startupTimeoutMs: 20000
+              failOnStartupError: false
+
+          - id: mcp-onefish-bili
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: onefish-bili
+              transport: stdio
+              command: 'C:\Users\lala\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              args:
+                - 'C:\Users\lala\.dsh\OneFish\components\bili\lib\mcp.mjs'
+              env:
+                ONEFISH_COMPONENT_STATE_DIR: 'C:\Users\lala\.dsh\onefish-data\components\bili'
+                ONEFISH_COMPONENT_CONFIG_FILE: 'C:\Users\lala\.dsh\onefish-data\components\bili\config.json'
+              toolCallTimeoutMs: 600000
+              startupTimeoutMs: 20000
+              failOnStartupError: false
+
+          - id: mcp-onefish-self-reminder
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: onefish-self-reminder
+              transport: stdio
+              command: 'C:\Users\lala\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              args:
+                - 'C:\Users\lala\.dsh\OneFish\components\self-reminder\lib\mcp.mjs'
+              env:
+                ONEFISH_CORE_HOME: 'C:\Users\lala\.dsh\onefish-data'
+              toolCallTimeoutMs: 60000
+              startupTimeoutMs: 20000
+              failOnStartupError: false
+
     - id: preset-onefish-work
       name: '@deepseek-ai/dsh-agent-preset'
       config:

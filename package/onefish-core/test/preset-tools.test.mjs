@@ -59,6 +59,17 @@ for (const kept of ['persona', 'tool-ask-user', 'tool-todo', 'compaction']) {
   assert.ok(coreIds.has(kept), `onefish-core 应保留 ${kept}`);
 }
 
+// 三条 MCP 只挂 core preset；worker 不挂（全局也不再注册）。
+const mcpIds = ['mcp-onefish-core', 'mcp-onefish-bili', 'mcp-onefish-self-reminder'];
+for (const id of mcpIds) {
+  assert.ok(coreIds.has(id), `onefish-core 应包含 ${id}`);
+  assert.ok(!workIds.has(id), `onefish-work 不应包含 ${id}`);
+}
+const coreServers = core.plugins
+  .filter((row) => row.name === '@deepseek-ai/dsh-mcp-client')
+  .map((row) => row.config?.serverName);
+assert.deepEqual(coreServers.sort(), ['onefish-bili', 'onefish-core', 'onefish-self-reminder']);
+
 // 工作会话：执行类齐全，不带 ask-user
 for (const needed of ['persona', 'tool-fs', 'tool-fs-search', 'tool-jobs', 'tool-todo', 'tool-web', 'compaction']) {
   assert.ok(workIds.has(needed), `onefish-work 缺少 ${needed}`);
