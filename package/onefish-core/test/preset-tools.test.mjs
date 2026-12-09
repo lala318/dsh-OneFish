@@ -89,4 +89,13 @@ assert.match(String(corePersona?.config?.prefix || ''), /work_start/);
 assert.match(String(workPersona?.config?.prefix || ''), /工作会话/);
 assert.match(String(workPersona?.config?.prefix || ''), /汇报/);
 
+// 交付自查只属于 worker：三条要点必须齐，主会话提示词不得被注入
+const workPrompt = String(workPersona?.config?.prefix || '');
+const corePrompt = String(corePersona?.config?.prefix || '');
+assert.match(workPrompt, /【交付自查】/, 'worker 提示词缺少交付自查');
+assert.match(workPrompt, /验收标准/, '交付自查缺少逐条核对验收标准');
+assert.match(workPrompt, /未交/, '交付自查缺少「未交」标记');
+assert.match(workPrompt, /推断/, '交付自查缺少「推断」标记');
+assert.doesNotMatch(corePrompt, /交付自查/, 'onefish-core 主会话提示词不得出现交付自查');
+
 console.log('✅ preset 工具面测试通过');
