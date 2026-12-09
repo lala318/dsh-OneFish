@@ -3,8 +3,8 @@
  * 日终结论提炼回归（ADR-0010 §4.1 / §3.5 第 3 次调用）：
  *   - 有工作记录：分类 1 + 摘要 1 + 结论提炼 1 = 3 次调用，结论按「；」写进 worklog:<day>；
  *   - 无工作记录（或只有工作对话、没有 jsonl）：2 次调用，不跑提炼、不写条目；
- *   - 条数不足 / 单条超 60 字 / 非 JSON / 调用失败：降级为工作摘要规则压缩（200 字），
- *     当天仍 consolidated，不 pending；
+ *   - 条数不足 / 非 JSON / 调用失败：降级为工作摘要规则压缩（200 字），当天仍
+ *     consolidated，不 pending；单条超 60 字只按码点截断（末位「…」），不降级；
  *   - 摘要失败语义不变：摘要失败仍 pending、不提炼结论；
  *   - 同 id 幂等替换，只有一条。
  */
@@ -158,25 +158,48 @@ async function test(name, fn) {
 }
 
 try {
-  await test('结论解析：3–5 条、每条 ≤60 字；围栏与前后废话可容忍', () => {
+  await test('结论解析：3–5 条、超长单条截断到 60 字；围栏与前后废话可容忍', () => {
     assert.deepEqual(parseWorkConclusions(JSON.stringify({ conclusions: CONCLUSIONS })), CONCLUSIONS);
     assert.deepEqual(
       parseWorkConclusions('前置说明\n```json\n{"conclusions":["一","二","三","四","五"]}\n```\n结束'),
       ['一', '二', '三', '四', '五'],
+    );
+    // 超长单条不再抛错，解析层直接给出截断后的 60 字。
+    assert.deepEqual(
+      parseWorkConclusions(JSON.stringify({ conclusions: ['一', '长'.repeat(80), '三'] })),
+      ['一', `${'长'.repeat(WORKLOG_CONCLUSION_MAX_CHARS - 1)}…`, '三'],
     );
     assert.throws(() => parseWorkConclusions(''), /空/);
     assert.throws(() => parseWorkConclusions('不是 JSON'), /结论提炼/);
     assert.throws(() => parseWorkConclusions('{"foo":[]}'), /结论提炼/);
   });
 
-  await test('结论校验：条数不足 / 超 60 字 / 空项 / 非字符串一律不合格', () => {
+  await test('结论校验：条数不足 / 空项 / 非字符串不合格；超 60 字按码点截断成 60 字 + 「…」', () => {
     assert.equal(normalizeWorkConclusions(['一', '二']), null);
     assert.equal(normalizeWorkConclusions(['一', '二', '三', '四', '五', '六']), null);
-    assert.equal(normalizeWorkConclusions(['一', '二', '三'.repeat(WORKLOG_CONCLUSION_MAX_CHARS + 1)]), null);
     assert.equal(normalizeWorkConclusions(['一', '  ', '三']), null);
     assert.equal(normalizeWorkConclusions(['一', '二', 3]), null);
     assert.equal(normalizeWorkConclusions(null), null);
     assert.deepEqual(normalizeWorkConclusions([' 一 ', '二\n三', '四']), ['一', '二 三', '四']);
+
+    // 超长不再整批否决：只把这一条截断成「前 59 个字 + …」，整批仍然可用。
+    const overlong = '三'.repeat(WORKLOG_CONCLUSION_MAX_CHARS + 16);
+    const clipped = normalizeWorkConclusions(['一', overlong, '四']);
+    assert.notEqual(clipped, null, '单条超长必须截断保留，不能整批作废');
+    assert.equal(clipped.length, 3);
+    assert.equal(clipped[0], '一');
+    assert.equal(clipped[2], '四');
+    assert.equal(clipped[1], `${'三'.repeat(WORKLOG_CONCLUSION_MAX_CHARS - 1)}…`);
+    assert.equal(clipped[1].length, WORKLOG_CONCLUSION_MAX_CHARS);
+    assert.ok(clipped[1].endsWith('…'));
+
+    // 按码点切：emoji（代理对）不能被切成半个残字。
+    const emoji = '🏮'.repeat(WORKLOG_CONCLUSION_MAX_CHARS + 5);
+    const emojiClipped = normalizeWorkConclusions(['一', '二', emoji]);
+    assert.notEqual(emojiClipped, null);
+    assert.equal(Array.from(emojiClipped[2]).length, WORKLOG_CONCLUSION_MAX_CHARS);
+    assert.equal(emojiClipped[2], `${'🏮'.repeat(WORKLOG_CONCLUSION_MAX_CHARS - 1)}…`);
+    assert.ok(Array.from(emojiClipped[2]).every((ch) => ch === '🏮' || ch === '…'), '不能留下半个代理对');
   });
 
   await test('buildWorklogMemory：合格结论用「；」连接并 ≤400 字，不合格退回 200 字规则压缩', () => {
@@ -243,10 +266,30 @@ try {
     assert.equal(worklogEntryOf(rig.core), null);
   });
 
-  await test('降级：条数不足 / 超 60 字 / 非 JSON / 调用抛错，都不 pending', async () => {
+  await test('单条超 60 字：按码点截断写入条目，不降级、不 pending', async () => {
+    const overlong = '三'.repeat(WORKLOG_CONCLUSION_MAX_CHARS + 16);
+    const rig = createRig({
+      conclusionAnswer: JSON.stringify({ conclusions: ['一', overlong, '四'] }),
+    });
+    await rig.appendWorkRecord();
+    const result = await rig.consolidate();
+    assert.equal(result.status, 'consolidated');
+    assert.equal(result.incomplete ?? false, false, '超长结论不能 pending');
+    assert.equal(result.lastError, '', '超长结论不能记失败');
+    assert.ok(kindsOf(rig.calls).includes('conclusion'));
+
+    const entry = worklogEntryOf(rig.core);
+    assert.ok(entry, '应写入 worklog 条目');
+    const expected = `一；${'三'.repeat(WORKLOG_CONCLUSION_MAX_CHARS - 1)}…；四`;
+    assert.equal(entry.text, expected, '超长单条应截断，其余按「；」连接');
+    assert.notEqual(entry.text, WORK_SUMMARY, '不能降级成工作摘要规则压缩');
+    assert.ok(entry.text.length <= WORKLOG_CONCLUSIONS_MAX_CHARS);
+  });
+
+  await test('降级：条数不足 / 非 JSON / 调用抛错，都不 pending', async () => {
     const cases = [
       ['条数不足', JSON.stringify({ conclusions: ['一', '二'] })],
-      ['单条超 60 字', JSON.stringify({ conclusions: ['一', '二', '三'.repeat(WORKLOG_CONCLUSION_MAX_CHARS + 1)] })],
+      ['条数过多', JSON.stringify({ conclusions: ['一', '二', '三', '四', '五', '六'] })],
       ['非 JSON', '这次就不给 JSON 了'],
       ['调用抛错', () => { throw new Error('模型超时'); }],
     ];
