@@ -4,8 +4,9 @@
  *
  *   node scripts/setup-dsh.mjs [profile] [--dry-run]
  *
- * B站作为 OneFish Core 内部组件运行；本脚本只注册 MCP 工具并清理旧的顶层bundle条目。
+ * B站作为 OneFish Core 内部组件运行；本脚本只安装组件配置并清理旧注册。
  * 不再把 onefish-component-bili 加入 profile.dsh.bundles；Core 会在自身插件下注册 B站组件。
+ * MCP server 只挂在 onefish-core preset 里，本脚本不再往 profile 写 MCP 段。
  * 凭据默认继续读旧 surfcore 的 credentials.json（config.credentialsFile 可改），不复制、不打印。
  */
 import fs from 'node:fs';
@@ -19,6 +20,7 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const BUNDLE = 'onefish-component-bili';
 const MCP_BEGIN = '# === onefish-component-bili MCP BEGIN ===';
 const MCP_END = '# === onefish-component-bili MCP END ===';
+const MCP_PRESET_NOTE = 'MCP 已迁移到 onefish-core preset（presets/onefish-core.patch.yml），不再写入 profile；这里只清理旧版本残留的 MCP 段。';
 
 let profile = '';
 let dryRun = false;
@@ -69,21 +71,6 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
-function findNodeExe() {
-  const candidates = [
-    process.env.DSH_NODE,
-    path.join(DSH_HOME, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe'),
-    process.execPath,
-  ].filter(Boolean);
-  return candidates.find((candidate) => {
-    try { return fs.existsSync(candidate) && /node(\.exe)?$/i.test(candidate); } catch { return false; }
-  }) || process.execPath;
-}
-
-function yamlQuote(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
-}
-
 function removeStandaloneBundle(profileDir) {
   const file = path.join(profileDir, 'package.json');
   const pkg = readJson(file, null);
@@ -127,16 +114,23 @@ function seedComponentConfig(stateDir, configFile) {
   return seed;
 }
 
-function patchProfileMcp(profileDir) {
+/**
+ * 清理旧版本写进 profile 的 MCP 段，可重复执行。
+ *
+ * 阶段 B 起 MCP server 只挂在 onefish-core preset 里，这里不再往 profile 追加；
+ * 保留清理是为了老机器升级后跑一次 setup 自动去掉残留段。
+ * 组件配置的落盘与这里无关，照旧执行。
+ */
+function cleanupProfileMcp(profileDir) {
   const file = path.join(profileDir, 'cordis.patch.yml');
   let content = '';
   try { content = fs.readFileSync(file, 'utf8'); } catch {}
   if (content.charCodeAt(0) === 0xfeff) content = content.slice(1);
 
   const blockRe = new RegExp(`${MCP_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${MCP_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?\\n?`, 'm');
-  content = content.replace(blockRe, '').replace(/\s+$/g, '');
+  const matched = blockRe.test(content);
+  const next = matched ? content.replace(blockRe, '').replace(/\s+$/g, '') : content;
 
-  const nodeExe = findNodeExe();
   const mcpEntry = path.join(PACKAGE_ROOT, 'lib', 'mcp.mjs');
   if (!fs.existsSync(mcpEntry)) fatal(`找不到 MCP 入口：${mcpEntry}`);
   const stateDir = path.resolve(
@@ -150,33 +144,18 @@ function patchProfileMcp(profileDir) {
   ensureDir(stateDir);
   seedComponentConfig(stateDir, configFile);
 
-  const block = [
-    MCP_BEGIN,
-    '- insert:',
-    '    - id: mcp-onefish-bili',
-    "      name: '@deepseek-ai/dsh-mcp-client'",
-    '      config:',
-    '        serverName: onefish-bili',
-    '        transport: stdio',
-    `        command: ${yamlQuote(nodeExe)}`,
-    '        args:',
-    `          - ${yamlQuote(mcpEntry)}`,
-    '        env:',
-    `          ONEFISH_COMPONENT_STATE_DIR: ${yamlQuote(stateDir)}`,
-    `          ONEFISH_COMPONENT_CONFIG_FILE: ${yamlQuote(configFile)}`,
-    '        toolCallTimeoutMs: 600000',
-    MCP_END,
-    '',
-  ].join('\n');
-
+  log(MCP_PRESET_NOTE);
+  if (!matched) {
+    log(`profile 里没有旧的 MCP 段：${file}`);
+    return { stateDir, configFile };
+  }
   if (dryRun) {
-    log(`将写入 profile MCP：${file}`);
-    console.log(block);
+    log(`将清理 profile 里旧的 MCP 段：${file}`);
     return { stateDir, configFile };
   }
   backupFile(file);
-  fs.writeFileSync(file, `${content ? `${content}\n\n` : ''}${block}`, 'utf8');
-  log(`profile MCP 已写入：${file}`);
+  fs.writeFileSync(file, next, 'utf8');
+  log(`已清理 profile 里旧的 MCP 段：${file}`);
   return { stateDir, configFile };
 }
 
@@ -193,13 +172,13 @@ log(`profile：${profile}`);
 log(`OneFish Core组件：${PACKAGE_ROOT}`);
 
 removeStandaloneBundle(profileDir);
-const mcpInfo = patchProfileMcp(profileDir);
+const mcpInfo = cleanupProfileMcp(profileDir);
 
 log('');
 log('注册完成。下一步：');
 log('  1) 组件配置（凭据路径 / owner.mid / 轮询间隔）：npm run settings -- show');
-log(`     配置文件：${mcpInfo?.configFile || '(见 profile MCP env)'}`);
+log(`     配置文件：${mcpInfo?.configFile || '(见 ONEFISH_COMPONENT_CONFIG_FILE)'}`);
 log('  2) 完全退出 DSH，再打开；B站会由 onefish-core 作为内部组件加载，不会作为顶层bundle出现');
-log('  3) 在 DSH 工具列表里应出现 mcp__onefish-bili__bili_* 工具（MCP server单独注册）');
+log('  3) 在 OneFish Core 会话里应出现 mcp__onefish-bili__bili_* 工具（MCP 由 onefish-core preset 提供）');
 log('');
 log('凭据：默认继续读 ~/.dsh/surfcore/bili/credentials.json；不会写进仓库，也不会出现在 prompt 里。');

@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-/** Register the self-reminder MCP server and retire its former standalone bundle. */
+/**
+ * Retire the former standalone bundle and clean legacy profile MCP blocks.
+ * The MCP server itself is mounted by the onefish-core preset, not written here.
+ */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +13,7 @@ const packageRoot = path.resolve(here, '..');
 const bundle = 'onefish-component-self-reminder';
 const mcpBegin = '# === onefish-component-self-reminder MCP BEGIN ===';
 const mcpEnd = '# === onefish-component-self-reminder MCP END ===';
+const mcpPresetNote = 'MCP 已迁移到 onefish-core preset（presets/onefish-core.patch.yml），不再写入 profile；这里只清理旧版本残留的 MCP 段。';
 const args = process.argv.slice(2);
 const profile = args.find((arg) => !arg.startsWith('-')) || process.env.DSH_PROFILE || 'desktop';
 const dryRun = args.includes('--dry-run') || args.includes('-n');
@@ -17,7 +21,6 @@ const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 
 function log(message) { console.log(`[setup-${bundle}]${dryRun ? ' (dry-run)' : ''} ${message}`); }
 function fail(message) { console.error(`[setup-${bundle}] ERROR: ${message}`); process.exit(1); }
-function yamlQuote(value) { return `'${String(value).replace(/'/g, "''")}'`; }
 function readJson(file) {
   try {
     let text = fs.readFileSync(file, 'utf8');
@@ -36,15 +39,6 @@ function writeJson(file, value) {
   fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, file);
 }
-function findNodeExe() {
-  const candidates = [
-    process.env.DSH_NODE,
-    path.join(dshHome, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe'),
-    process.execPath,
-  ].filter(Boolean);
-  return candidates.find((candidate) => fs.existsSync(candidate) && /node(\.exe)?$/i.test(candidate)) || process.execPath;
-}
-
 function removeStandaloneBundle(profileDir) {
   const file = path.join(profileDir, 'package.json');
   const pkg = readJson(file);
@@ -67,45 +61,37 @@ function removeStandaloneBundle(profileDir) {
   log(`${dryRun ? '将移除' : '已移除'}旧的独立bundle注册：${bundle}`);
 }
 
-function patchProfileMcp(profileDir) {
+/**
+ * 清理旧版本写进 profile 的 MCP 段，可重复执行。
+ *
+ * 阶段 B 起 MCP server 只挂在 onefish-core preset 里，这里不再往 profile 追加；
+ * 保留清理是为了老机器升级后跑一次 setup 自动去掉残留段。
+ */
+function cleanupProfileMcp(profileDir) {
   const file = path.join(profileDir, 'cordis.patch.yml');
   let patch = '';
   try { patch = fs.readFileSync(file, 'utf8'); } catch {}
   if (patch.charCodeAt(0) === 0xfeff) patch = patch.slice(1);
   const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const blockRe = new RegExp(`${escape(mcpBegin)}[\\s\\S]*?${escape(mcpEnd)}\\r?\\n?`, 'm');
-  patch = patch.replace(blockRe, '').replace(/\s+$/g, '');
+  const matched = blockRe.test(patch);
+  const next = matched ? patch.replace(blockRe, '').replace(/\s+$/g, '') : patch;
 
-  const nodeExe = findNodeExe();
   const mcpEntry = path.join(packageRoot, 'lib', 'mcp.mjs');
   if (!fs.existsSync(mcpEntry)) fail(`MCP入口不存在：${mcpEntry}`);
-  const coreHome = path.resolve(process.env.ONEFISH_CORE_HOME || path.join(dshHome, 'onefish-data'));
-  const block = [
-    mcpBegin,
-    '- insert:',
-    '    - id: mcp-onefish-self-reminder',
-    "      name: '@deepseek-ai/dsh-mcp-client'",
-    '      config:',
-    '        serverName: onefish-self-reminder',
-    '        transport: stdio',
-    `        command: ${yamlQuote(nodeExe)}`,
-    '        args:',
-    `          - ${yamlQuote(mcpEntry)}`,
-    '        env:',
-    `          ONEFISH_CORE_HOME: ${yamlQuote(coreHome)}`,
-    '        toolCallTimeoutMs: 60000',
-    mcpEnd,
-    '',
-  ].join('\n');
 
+  log(mcpPresetNote);
+  if (!matched) {
+    log(`profile 里没有旧的 MCP 段：${file}`);
+    return;
+  }
   if (dryRun) {
-    log(`将更新MCP配置：${file}`);
-    console.log(block);
+    log(`将清理 profile 里旧的 MCP 段：${file}`);
     return;
   }
   backup(file);
-  fs.writeFileSync(file, `${patch ? `${patch}\n\n` : ''}${block}`, 'utf8');
-  log(`已更新MCP配置：${file}`);
+  fs.writeFileSync(file, next, 'utf8');
+  log(`已清理 profile 里旧的 MCP 段：${file}`);
 }
 
 if (profile === '.' || profile === '..' || profile === 'node_modules'
@@ -115,7 +101,7 @@ if (!fs.existsSync(path.join(packageRoot, 'package.json'))) fail(`组件包不�
 if (!fs.existsSync(path.join(profileDir, 'package.json'))) fail(`profile不存在：${profileDir}`);
 
 log(`profile：${profile}`);
-log('组件由 onefish-core 内部注册；此脚本只管理MCP server。');
+log('组件由 onefish-core 内部注册；MCP server 只挂在 onefish-core preset 里，此脚本不再写 profile 的 MCP 段。');
 removeStandaloneBundle(profileDir);
-patchProfileMcp(profileDir);
-log('完全退出并重启DSH后，记事工具应出现为 mcp__onefish-self-reminder__self_reminder_*。');
+cleanupProfileMcp(profileDir);
+log('完全退出并重启DSH后，OneFish Core 会话里的记事工具应出现为 mcp__onefish-self-reminder__self_reminder_*。');

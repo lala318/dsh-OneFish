@@ -260,6 +260,10 @@ export function createWorkSessionTools({
   const notifying = new Set();
   const WORK_PRESET = String(work.preset || 'onefish-work');
   const MAIN_PRESET = 'onefish-core';
+  // 兜底：三条 MCP 已迁到 onefish-core preset（presets/onefish-core.patch.yml），
+  // 全局不再注册，正常情况下 mcpToolDenyList() 扫不到任何名字，日志
+  // 「工作会话 MCP 工具已隔离」今后不会再出现；一旦又出现，说明有东西
+  // 把 MCP 挂回了 profile 顶层（例如旧 setup 脚本回写）。
   const MCP_TOOL_PREFIXES = ['mcp__onefish-core__', 'mcp__onefish-bili__', 'mcp__onefish-self-reminder__'];
   const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
   const deniedByAgent = new WeakMap(); // agent → Set<已经提交给 restrict 的工具名>
@@ -1320,6 +1324,10 @@ export function createWorkSessionTools({
 
   /**
    * 只作用于传入 agent 的 scope：把三组 MCP 工具和通用资源工具从工作会话里摘掉。
+   *
+   * 三条 MCP 现在只挂在 onefish-core preset，worker 本来就连不到，这里保留作兜底：
+   * 全局工具视图通常为空，函数直接返回 false，不会产生隔离日志。若日志又出现
+   * 「工作会话 MCP 工具已隔离」，说明 MCP 被挂回了 profile 顶层，需要排查。
    *
    * 只把「这次新增」的名字交给 restrict（restriction 是追加语义，重发全名单只会留重复条目）；
    * 先记账再 restrict —— restrict 会同步发 tools/change，重入时算出的待摘名单已经为空。
