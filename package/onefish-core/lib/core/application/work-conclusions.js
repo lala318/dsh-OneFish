@@ -84,8 +84,8 @@ export function buildConclusionPrompt({ day = '', records = [], workSummary = ''
  * 解析并严格校验结论输出。
  *
  * @param {string} text 模型输出
- * @returns {string[]} 3–5 条结论
- * @throws {Error} 空输出、非 JSON、缺少 conclusions、条数/长度不合格
+ * @returns {string[]} 3–5 条结论（单条超 60 字已按码点截断，末位「…」）
+ * @throws {Error} 空输出、非 JSON、缺少 conclusions、条数或合计长度不合格
  */
 export function parseWorkConclusions(text) {
   const raw = stripFence(text);
@@ -106,7 +106,7 @@ export function parseWorkConclusions(text) {
     if (!Array.isArray(parsed.conclusions)) continue;
     const list = normalizeWorkConclusions(parsed.conclusions);
     if (list) return list;
-    throw new Error('结论提炼：需要 3–5 条、每条 ≤60 字、连接后 ≤400 字');
+    throw new Error('结论提炼：需要 3–5 条、连接后 ≤400 字');
   }
   if (!sawObject) throw new Error('结论提炼：模型输出中没有找到 JSON 对象');
   throw new Error(`结论提炼：解析失败${lastError ? `（${lastError.message}）` : '（缺少 conclusions 数组）'}`);

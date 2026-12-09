@@ -2,9 +2,10 @@
  * 工作结论 → 一条 active 记忆（ADR-0010 §4.1）。
  *
  * 日终先由模型把当天工作记录 + 工作摘要提炼成 3–5 条项目级结论；这里只做纯校验
- * 与组装：不合规（条数不在 3–5、单条超 60 字、空项）或没有结论时，退回「工作摘要
- * 规则压缩到 200 字」的降级路径。id 固定 `worklog:<day>`，同 id 重复写入就是替换
- * （幂等）；工作记录为空时调用方不写。
+ * 与组装：不合规（条数不在 3–5、空项、非字符串）或没有结论时，退回「工作摘要规则
+ * 压缩到 200 字」的降级路径；单条超过 60 字只按码点截断（末位「…」），不整批作废，
+ * 免得 1–2 条写长一点就把整批结论废掉。id 固定 `worklog:<day>`，同 id 重复写入
+ * 就是替换（幂等）；工作记录为空时调用方不写。
  *
  * 这条条目是**系统条目**：整理器不 update / forget，主动记忆块也跳过渲染，
  * 只留给 memory_search 与每轮召回命中。口径见 ADR-0010 §4.1 / §4.2 / §4.3。
@@ -34,10 +35,26 @@ export function isWorklogMemoryId(id) {
 }
 
 /**
+ * 把超长文本按**码点**截断到 maxChars 个字：保留前 maxChars-1 个 + 一个「…」，
+ * 结果长度恰好 ≤ maxChars。按码点切是为了不把 emoji / 代理对切成半个残字。
+ *
+ * @param {string} text
+ * @param {number} maxChars
+ * @returns {string}
+ */
+function truncateToChars(text, maxChars) {
+  const points = Array.from(text);
+  if (points.length <= maxChars) return text;
+  const keep = Math.max(0, Math.trunc(maxChars) - 1);
+  return `${points.slice(0, keep).join('')}…`;
+}
+
+/**
  * 校验并归一化模型输出的结论列表；不合格返回 null（调用方降级为规则压缩）。
  *
  * - 必须正好 3–5 条；
- * - 每条非空、≤60 字（内部换行/连续空白并成一个空格）；
+ * - 每条非空（内部换行/连续空白并成一个空格）；超过 60 字的按码点截断到 60 字
+ *   （前 59 个码点 +「…」），不因为单条写长而整批作废；
  * - 连接后 ≤400 字。
  *
  * @param {unknown} items
@@ -53,8 +70,8 @@ export function normalizeWorkConclusions(items, {
   for (const item of items) {
     if (typeof item !== 'string') return null;
     const text = item.replace(/\s+/g, ' ').trim();
-    if (!text || text.length > maxChars) return null;
-    out.push(text);
+    if (!text) return null;
+    out.push(truncateToChars(text, maxChars));
   }
   if (out.length < min || out.length > max) return null;
   if (out.join('；').length > WORKLOG_CONCLUSIONS_MAX_CHARS) return null;
