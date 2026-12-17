@@ -101,7 +101,7 @@ function createRig({ messages, complete = defaultComplete } = {}) {
       prompts.push(String(prompt));
       return complete(String(prompt));
     },
-    memoryConsolidator: async (input) => { memoryCalls.push(input); },
+    memoryOrganizer: { organize: async (input) => { memoryCalls.push(input); return '整理完成'; } },
     now: () => now,
     config: {
       autoConsolidate: false,
@@ -236,17 +236,24 @@ try {
     const rig = createRig({
       messages: [...DAILY_MESSAGES, ...WORK_MESSAGES],
       complete: (prompt) => {
-        if (prompt.includes('【待分类消息】')) throw new Error('分类模型挂了');
+        // 分类校验失败（模型输出缺少 messages 数组）；错误信息已带「对话分域：」前缀。
+        if (prompt.includes('【待分类消息】')) return '{}';
         return defaultComplete(prompt);
       },
     });
-    const { core, prompts } = rig;
+    const { core, prompts, temp } = rig;
     await appendWorkRecord(core);
     const result = await rig.consolidate();
     assert.equal(result.incomplete, true);
     assert.match(result.failures.join(' '), /对话分域/);
+    assert.match(result.failures.join(' '), /缺少 messages/);
+    assert.doesNotMatch(result.failures.join(' '), /对话分域：对话分域：/, '分类错误前缀不能重复');
     assert.match(result.lastError, /对话分域/);
+    assert.doesNotMatch(result.lastError, /对话分域：对话分域：/, 'lastError 不能出现重复前缀');
     assert.equal(result.status, 'pending');
+    const pluginLog = fs.readFileSync(path.join(temp, 'logs', 'plugin.log'), 'utf8');
+    assert.match(pluginLog, /对话分域重试/, '分类重试应写入 plugin.log');
+    assert.match(pluginLog, /对话分域失败/, '分类终止应写入 plugin.log');
     assert.equal(core.session.status().recent.find((item) => item.day === DAY1).status, 'pending');
     assert.equal(core.archive.readSummary(DAY1), null, '分类失败不能写日常摘要');
     assert.equal(core.workLog.readSummary(DAY1), null, '分类失败不能写工作摘要');

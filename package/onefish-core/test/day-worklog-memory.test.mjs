@@ -97,7 +97,7 @@ function createRig({ messages, complete = defaultComplete } = {}) {
       prompts.push(String(prompt));
       return complete(String(prompt));
     },
-    memoryConsolidator: async (input) => { memoryCalls.push(input); },
+    memoryOrganizer: { organize: async (input) => { memoryCalls.push(input); return '整理完成'; } },
     now: () => now,
     config: {
       autoConsolidate: false,

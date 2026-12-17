@@ -16,7 +16,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 const core = createCore({ repoRoot });
 
-const server = new McpServer({ name: 'onefish-core', version: '0.1.0' });
+// 按 env 切工具面：onefish-memory preset 的 MCP client 会传 ONEFISH_MCP_PROFILE=memory，
+// 只暴露记忆整理所需的 8 个工具；不设 env 的现有 core 场景保持不变（工具全在）。
+const MCP_PROFILE = String(process.env.ONEFISH_MCP_PROFILE ?? '').trim().toLowerCase();
+const MEMORY_PROFILE = MCP_PROFILE === 'memory';
+
+const server = new McpServer({ name: MEMORY_PROFILE ? 'onefish-memory' : 'onefish-core', version: '0.1.0' });
 
 function text(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
@@ -100,10 +105,20 @@ server.tool(
 
 server.tool(
   'memory_delete',
-  '软删除一条记忆（设置页可恢复）。',
+  MEMORY_PROFILE
+    ? '软删除一条记忆（设置页可恢复）。记忆整理只能删 active / knowledge；目标是 core 会被拒绝（请让主人/主会话决定）。按逻辑日 04:00 换日，每天最多软删 5 条。'
+    : '软删除一条记忆（设置页可恢复）。',
   { id: z.string().describe('记忆 id') },
   async ({ id }) => {
     try {
+      if (MEMORY_PROFILE) {
+        const result = core.memory.removeByConsolidator(id);
+        if (!result?.ok) {
+          return { content: [{ type: 'text', text: String(result?.error ?? '删除失败') }], isError: true };
+        }
+        return text(result.entry);
+      }
+      // 主会话/设置页路径保持原语义：owner 软删，core 也可删，且不占整理分身的每日额度。
       const result = core.memory.remove(id);
       return result ? text(result) : { content: [{ type: 'text', text: `没有找到记忆：${id}` }], isError: true };
     } catch (error) {
@@ -126,6 +141,49 @@ server.tool(
   }
 );
 
+if (MEMORY_PROFILE) {
+  server.tool(
+    'memory_day_read',
+    '分页读取某天分类后的「日常原文」：只含日常对话，已排除 onefish-* 注入消息，工作会话/派工/仓库/commit/文件路径/测试部署等都不在其中，也不要整理工作内容。返回 total、offset、limit、nextOffset 和 records（序号 seq / 角色 role / 文本 text）；offset 从 0 开始，nextOffset=null 表示读完。只读。',
+    {
+      day: z.string().describe('逻辑日 YYYY-MM-DD'),
+      offset: z.number().int().min(0).optional().describe('从第几条开始（0 基），默认 0'),
+      limit: z.number().int().min(1).max(50).optional().describe('本次最多读几条，默认 10，最大 50'),
+    },
+    async ({ day, offset, limit }) => {
+      try {
+        return text(core.memoryDay.read({ day, offset: offset || 0, limit: limit || 10 }));
+      } catch (error) {
+        return fail(error);
+      }
+    }
+  );
+}
+
+if (!MEMORY_PROFILE) {
+server.tool(
+  'board_read',
+  '读取我的留言板（一整块文本）：日会话里「我」自己的草稿区，只放昨天没说完的话、我答应过的事、今天打算碰的话题。我的留言板不是记忆/待办/提醒，不进检索、遗忘曲线或日终整理。上限 400 字（按码点计，含内部换行），写空串清空。返回当前全文 text、已用字数 used 与上限 limit。',
+  {},
+  async () => {
+    try { return text(core.board.read()); }
+    catch (error) { return fail(error); }
+  }
+);
+
+server.tool(
+  'board_write',
+  '覆盖写入我的留言板整块文本（TXT 整块，不分条目；写空串清空）。我的留言板不是记忆/待办/提醒，不进检索、遗忘曲线或日终整理。写入前 CRLF 转 LF、去掉首尾空白，内部换行与内容原样保留；整块最多 400 字（按码点计，含内部换行），超过直接报错，不自动截断、不落盘。返回写入后的 text、used、limit。',
+  { text: z.string().describe('整块留言文本；空串表示清空；最多 400 字') },
+  async ({ text: body }) => {
+    try { return text(core.board.write({ text: body })); }
+    catch (error) { return fail(error); }
+  }
+);
+
+}
+
+if (!MEMORY_PROFILE) {
 server.tool(
   'memory_archive_search',
   '检索全量档案（按天归档的会话原文）；与 memory_search 的 memory-space 检索不同，建议只在有必要时使用。',
@@ -183,6 +241,8 @@ server.tool(
   }
 );
 
+}
+
 server.tool(
   'memory_supersede',
   '用一条新事实替代旧事实：旧条目保留但不再注入/检索；用于处理过时或矛盾记忆。',
@@ -203,6 +263,7 @@ server.tool(
   }
 );
 
+if (!MEMORY_PROFILE) {
 server.tool(
   'idle_status',
   '查看空闲钟状态（是否启用、当前空闲时长、冷却与今日触发次数）。',
@@ -232,5 +293,7 @@ server.tool(
     catch (error) { return fail(error); }
   }
 );
+
+}
 
 await server.connect(new StdioServerTransport());

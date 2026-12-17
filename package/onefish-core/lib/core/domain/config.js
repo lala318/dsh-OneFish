@@ -13,7 +13,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   workspacePath: '',
   autoConsolidate: true,
   consolidateOnBootstrap: true,
-  bootMaxChars: 5000,
+  bootMaxChars: 6000,
   personaMaxChars: 2000,
   digestMaxChars: 1200,
   historyPageMessages: 200,

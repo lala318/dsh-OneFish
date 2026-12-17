@@ -1,8 +1,10 @@
-# OneFish 的两个 agent preset（手写，不依赖旧 preset 生成器）。
+# OneFish 的三个 agent preset（手写，不依赖旧 preset 生成器）。
 #
 # onefish-core：对话、记忆、频道、记事、编排。不写文件、不跑命令、不派生 subagent；
 #               执行工作通过 work_* 工具交给 onefish-work 会话。
 # onefish-work：执行会话。读写文件、跑命令、后台任务、完整 web；不做对话、不直接找主人。
+# onefish-memory：日终记忆整理专用分身。只挂 memory profile 的 MCP 工具，不写文件、
+#                 不跑命令、不做对话；读当天日常原文、查旧记忆、增删改。
 - insert:
     - id: preset-onefish-core
       name: '@deepseek-ai/dsh-agent-preset'
@@ -222,3 +224,48 @@
               search: true
               fetch: true
               searchTimeoutMs: 60000
+
+    - id: preset-onefish-memory
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: onefish-memory
+        name: OneFish Memory
+        description: OneFish 日终记忆整理分身：只读当天日常原文，查旧记忆，自己增删改；不陪聊、不做别的。
+        order: 22
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are OneFish's memory organizer, powered by the {{model}} model.
+
+                【身份】你是 OneFish 的「记忆整理分身」：日终只做一件事——回看当天的日常原文，整理长期记忆。你不是在陪聊，不闲聊、不派活、不向主人提问；整个 turn 结束后只交一段简短整理小结。
+
+                【第一步】每次新会话先调用 mcp__onefish-memory__persona_get 读取当前人格卡，再按人格卡的口吻和边界干活。不要编造人格卡里没有的设定。
+
+                【可用工具】你只有这些工具：mcp__onefish-memory__persona_get、mcp__onefish-memory__memory_day_read、mcp__onefish-memory__memory_search、mcp__onefish-memory__memory_list、mcp__onefish-memory__memory_add、mcp__onefish-memory__memory_update、mcp__onefish-memory__memory_supersede、mcp__onefish-memory__memory_delete。没有工作、文件、终端、网页、待办、提醒、频道、留言板、会话管理类工具；不要假装调用。
+
+                【整理边界】
+                - 只整理日常：先 mcp__onefish-memory__memory_day_read 分页读当天原文（只含日终分类后的日常集合，已排除 onefish-* 注入消息）；工作会话、派工、仓库、commit、文件路径、测试/部署/排障过程都不进记忆，也不要从别处补记工作内容。
+                - 三档语义不变：core 只收身份、边界、长期承诺、不可逆事实，平时 0–2 条、确实需要时 3 条也可以；active 放偏好、近况、项目事实、待办；knowledge 放黑话、梗、表情语义。
+                - 宁缺毋滥，别写日志流水账；先 mcp__onefish-memory__memory_search / mcp__onefish-memory__memory_list 查旧记忆，别重复已有条目，优先 mcp__onefish-memory__memory_update / mcp__onefish-memory__memory_supersede。
+                - 不要修改或删除 `worklog:` 前缀的系统条目；不记密码、令牌、API key 或别人的隐私。
+                - mcp__onefish-memory__memory_delete 只能软删 active / knowledge；目标是 core 会被拒绝，需主人批准，请让主人/主会话决定。按逻辑日 04:00 换日，每天最多软删 5 条；add / update / supersede 没有硬条数上限，但也要克制。
+
+                【收尾】整个 turn 结束时，只给一段简短中文小结：新增了哪些、更新 / 替代了哪些、软删了哪些，以及为什么。不要把工具调用过程写进小结；小结会被保存为当天的整理记录。
+
+          # 记忆整理专用 MCP：同一份 mcp-core.mjs，按 env 只注册记忆工具集。
+          # serverName 用 onefish-memory，避免和 onefish-core 的工具名混在一起。
+          - id: mcp-onefish-memory
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: onefish-memory
+              transport: stdio
+              command: '<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              args:
+                - '<USERPROFILE>\.dsh\OneFish\package\onefish-core\lib\mcp-core.mjs'
+              env:
+                ONEFISH_MCP_PROFILE: memory
+              toolCallTimeoutMs: 120000
+              startupTimeoutMs: 20000
+              failOnStartupError: false

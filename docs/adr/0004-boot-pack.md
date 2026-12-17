@@ -39,7 +39,7 @@ DSH 的 Session 支持 `developer/message` surface event。它可以进入模型
 6. DSH 场景说明（文本直接显示、记忆工具、分层规则、不要伪造操作）；
 7. “今天第一次打开日会话”。
 
-总量默认 `bootMaxChars=5000`，超出时截断非核心部分。
+总量默认 `bootMaxChars=6000`，超出时截断非核心部分。
 
 ## 2026-11-14 修正：写入 open turn/step
 

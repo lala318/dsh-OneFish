@@ -14,6 +14,8 @@ import { createCorePaths, ensureCoreDirs } from './adapters/fs/paths.js';
 import { createPersonaStore } from './adapters/fs/persona-store.js';
 import { createMemoryStore } from './adapters/fs/memory-store.js';
 import { createMemoryVectorIndex } from './adapters/fs/memory-vectors.js';
+import { createBoardStore } from './adapters/fs/board-store.js';
+import { createMemoryRunStore } from './adapters/fs/memory-run-store.js';
 import { createEmbeddingProvider } from './adapters/embeddings/index.js';
 import { createSessionIndexStore } from './adapters/fs/session-index.js';
 import { createPersonaService } from './application/persona.js';
@@ -27,6 +29,8 @@ import { createWorkLog } from './adapters/fs/work-log.js';
 import { createComponentStore } from './adapters/fs/component-store.js';
 import { createIdleStore } from './adapters/fs/idle-store.js';
 import { createBootPackService } from './application/boot-pack.js';
+import { createBoardService } from './application/board.js';
+import { createMemoryDayService } from './application/memory-day.js';
 import { createRecallService } from './application/recall.js';
 import { createComponentRegistry } from './application/components.js';
 import { createIdleClockService } from './application/idle.js';
@@ -44,7 +48,7 @@ export function createCore({
   now = () => Date.now(),
   config: configOverride = {},
   idlePrompt = null,
-  memoryConsolidator = null,
+  memoryOrganizer = null,
   memoryComplete = null,
 } = {}) {
   const paths = createCorePaths({ home, repoRoot });
@@ -66,12 +70,16 @@ export function createCore({
     store: memoryStore,
     persona,
     logger,
+    now,
+    rolloverHour: config.rolloverHour,
     vectorFactory: (space) => createMemoryVectorIndex({
       space,
       embedding,
       logger: (...args) => logger('[memory-vectors]', ...args),
     }),
   });
+  const memoryRunStore = createMemoryRunStore({ paths, logger });
+  const memoryDay = createMemoryDayService({ store: memoryRunStore, logger });
   const archive = createArchiveService({ paths, logger });
   const workLog = createWorkLog({
     paths,
@@ -79,7 +87,11 @@ export function createCore({
     now,
     rolloverHour: config.rolloverHour,
   });
-  const bootPack = createBootPackService({ persona, memory, archive, workLog, config, now });
+  const board = createBoardService({
+    store: createBoardStore({ paths }),
+    persona,
+  });
+  const bootPack = createBootPackService({ persona, memory, archive, workLog, board, config, now });
   const recall = createRecallService({ memory, config, logger });
   // 预热 embedding：第一次向量检索要加载本地模型，放到后台，别等第一轮召回时才卡。
   try {
@@ -88,8 +100,9 @@ export function createCore({
     }, 2000);
     if (typeof warm.unref === 'function') warm.unref();
   } catch {}
+  // 分类重试/终止日志走 core.log，落 plugin.log 便于日终排障。
   const dayClassifier = typeof memoryComplete === 'function'
-    ? createDayClassifier({ complete: memoryComplete, logger })
+    ? createDayClassifier({ complete: memoryComplete, logger: log })
     : null;
   const session = createSessionService({
     sessionIndex,
@@ -99,7 +112,8 @@ export function createCore({
     recall,
     workLog,
     memoryMaintenance: ({ day }) => memory.maintain({ day }),
-    memoryConsolidator,
+    memoryOrganizer,
+    memoryDay,
     // worklog:<day> 记忆条目直接走当前当值角色的记忆空间（ADR-0010 §4.1）。
     memoryAdd: (entry) => memory.add(entry),
     dayClassifier,
@@ -171,7 +185,7 @@ export function createCore({
     try { logger(line); } catch {}
   }
 
-  return { paths, config, persona, memory, session, archive, workLog, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
+  return { paths, config, persona, memory, memoryDay, board, session, archive, workLog, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
 }
 
 export { createCorePaths, resolveCoreHome } from './adapters/fs/paths.js';

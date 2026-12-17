@@ -1,0 +1,459 @@
+#!/usr/bin/env node
+/**
+ * 日终记忆整理（agent 式）回归：
+ *   - 提示词软约束 / 只整理日常；
+ *   - state/memory-runs/<day>.input.jsonl 只写日常、过滤 onefish-* 注入，可分页读；
+ *   - 记忆整理分身的删除硬权限（core 拒绝、每天 5 条、按 04:00 换日、owner 不占额度）；
+ *   - 假 sessionController：onefish-memory 会话、prompt、等 turn/end、小结落盘、失败/超时 pending；
+ *   - 无日常素材不调用整理分身；日终顺序不回退。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createCore } from '../lib/core/index.js';
+import { createDshMemoryOrganizer } from '../lib/core/adapters/dsh/memory-organizer.js';
+import {
+  MEMORY_ORGANIZER_MAX_DELETES_PER_DAY,
+  buildMemoryOrganizerPrompt,
+} from '../lib/core/application/memory-organizer.js';
+import { DAILY_HEADING, WORK_HEADING } from '../lib/core/application/day-summary.js';
+import { CONCLUSION_PROMPT_MARKER } from '../lib/core/application/work-conclusions.js';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const DAY1 = '2026-12-16';
+const DAY2 = '2026-12-17';
+const DAY1_TIME = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+const DAY2_TIME = new Date(2026, 11, 17, 12, 0, 0, 0).getTime();
+
+const DAILY_MESSAGES = [
+  { event: { type: 'user/message', seq: 1, at: DAY1_TIME, data: { role: 'user', content: [{ type: 'text', text: '今天有点累，晚上想早点睡，顺便聊聊周末去哪。' }] } } },
+  { event: { type: 'assistant/message', seq: 2, at: DAY1_TIME, data: { message: { role: 'assistant', content: [{ type: 'text', text: '那就早点休息，周末我陪你出去走走。' }] } } } },
+];
+const WORK_MESSAGES = [
+  { event: { type: 'user/message', seq: 3, at: DAY1_TIME, data: { role: 'user', content: [{ type: 'text', text: '把 OneFish 仓库的 commit abc123 跑一遍测试。' }] } } },
+  { event: { type: 'assistant/message', seq: 4, at: DAY1_TIME, data: { message: { role: 'assistant', content: [{ type: 'text', text: '测试通过，Work · 整理测试 完成。' }] } } } },
+];
+const INJECTED_MESSAGES = [
+  { event: { type: 'user/message', seq: 5, at: DAY1_TIME, data: { role: 'user', content: [{ type: 'text', text: '【开机包】2026-12-16 注入内容' }] } } },
+  { event: { type: 'user/message', seq: 6, at: DAY1_TIME, data: { role: 'user', content: [{ type: 'text', text: '【工作会话完成】Work · 不该进记忆' }] } } },
+];
+
+const tempDirs = [];
+function tempDir(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `onefish-${name}-`));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function messageLines(prompt) {
+  return String(prompt).split('\n')
+    .map((line) => /^\[([^\]]+)\]\s*(主人|我)：(.*)$/.exec(line))
+    .filter(Boolean)
+    .map((match) => ({ id: match[1], text: match[3] }));
+}
+
+function isWorkText(text) {
+  return /OneFish|abc123|commit|测试通过|Work ·/.test(String(text));
+}
+
+function defaultComplete(prompt) {
+  const text = String(prompt);
+  if (text.includes('【待分类消息】')) {
+    return JSON.stringify({
+      messages: messageLines(text).map((line) => ({
+        id: line.id,
+        kind: isWorkText(line.text) ? 'work' : 'daily',
+      })),
+    });
+  }
+  if (text.includes(CONCLUSION_PROMPT_MARKER)) {
+    return JSON.stringify({ conclusions: ['结论一', '结论二', '结论三'] });
+  }
+  return `${DAILY_HEADING}\n- 主人今天有点累\n\n${WORK_HEADING}\n- 工作测试通过`;
+}
+
+const FINAL_SUMMARY = '新增 1 条 active：主人今天有点累想早点睡；没有更新、替代或软删。';
+const INTERIM_TEXT = '我先读一下当天原文，再查一下旧记忆。';
+
+/**
+ * 建一个日终 rig：
+ *   - 假日会话适配器（history 给测试消息）；
+ *   - 假 sessionController 给 createDshMemoryOrganizer 用（记录 preset / prompt / cleanup）；
+ *   - memoryComplete 假模型管分类、摘要、结论（不经过 DSH completion）。
+ */
+function createRig({ messages = [...DAILY_MESSAGES, ...WORK_MESSAGES, ...INJECTED_MESSAGES], organizerMode = 'success' } = {}) {
+  const temp = tempDir('memory-organizer');
+  let now = DAY1_TIME;
+  const order = [];
+  const trace = {
+    create: [],
+    rename: [],
+    prompt: [],
+    archived: [],
+    eventsCalls: new Map(),
+  };
+
+  const sessionAdapter = {
+    createCount: 0,
+    async createDaily() {
+      this.createCount += 1;
+      return { sessionId: `daily-${this.createCount}`, workspaceAttached: true };
+    },
+    async history() { return messages; },
+    async archive() {},
+  };
+
+  const organizerSessions = new Map();
+  const sessionController = {
+    async create(request) {
+      trace.create.push(request);
+      const sessionId = `organizer-${trace.create.length}`;
+      organizerSessions.set(sessionId, { eventsCalls: 0 });
+      return { sessionId, agentPreset: request.agentPreset };
+    },
+    async rename(request) { trace.rename.push(request); return {}; },
+    async prompt(request) {
+      trace.prompt.push({ sessionId: request.sessionId, text: request.content?.[0]?.text || '' });
+      order.push('organize');
+      return { accepted: true };
+    },
+    async events(request) {
+      const sessionId = request?.address?.sessionId || '';
+      const state = organizerSessions.get(sessionId);
+      if (state) {
+        state.eventsCalls += 1;
+        trace.eventsCalls.set(sessionId, state.eventsCalls);
+      }
+      const calls = state?.eventsCalls || 1;
+      const interim = { event: { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'reasoning', text: '先想一下' }, { type: 'text', text: INTERIM_TEXT }] } } } };
+      const final = { event: { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: FINAL_SUMMARY }] } } } };
+      if (organizerMode === 'abort') {
+        return { records: [interim, final, { event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } } }] };
+      }
+      if (organizerMode === 'timeout') return { records: [interim] };
+      // 默认成功：第一次只看到过渡话，没有 turn/end；第二次才看到最终小结和 turn/end。
+      if (calls <= 1) return { records: [interim] };
+      return {
+        records: [
+          interim,
+          { event: { type: 'tool/call', data: { name: 'mcp__onefish-memory__memory_day_read' } } },
+          final,
+          { event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+        ],
+      };
+    },
+  };
+
+  const workspace = {
+    id: 'ws-memory-test',
+    path: temp,
+    title: 'onefish-memory',
+    sessionIds: [],
+    async attachSession(sessionId) { this.sessionIds.push(sessionId); },
+  };
+  const workspaceRegistry = {
+    async resolveByPath() { return workspace; },
+    async archiveSession(sessionId, options) {
+      trace.archived.push({ sessionId, options });
+    },
+  };
+
+  // 真实适配器返回 { organize } 对象，直接交给 core；这里不再包成函数。
+  const memoryOrganizer = createDshMemoryOrganizer({
+    sessionController,
+    workspaceRegistry,
+    preset: 'onefish-memory',
+    cwd: temp,
+    logger: () => {},
+    timeoutMs: organizerMode === 'timeout' ? 40 : 5_000,
+    pollMs: 5,
+  });
+
+  const complete = async (prompt) => {
+    const text = String(prompt);
+    if (text.includes('【待分类消息】')) order.push('classify');
+    else if (text.includes(CONCLUSION_PROMPT_MARKER)) order.push('conclusion');
+    else order.push('summary');
+    return defaultComplete(text);
+  };
+
+  const core = createCore({
+    home: temp,
+    repoRoot: ROOT,
+    sessionAdapter,
+    memoryOrganizer,
+    memoryComplete: complete,
+    now: () => now,
+    config: {
+      autoConsolidate: false,
+      consolidateOnBootstrap: false,
+      rolloverHour: 4,
+      workspacePath: temp,
+      workspaceTitle: 'onefish',
+    },
+  });
+
+  const originalArchive = core.archive.consolidateDay.bind(core.archive);
+  core.archive.consolidateDay = (input) => { order.push('archive'); return originalArchive(input); };
+  const originalMaintain = core.memory.maintain.bind(core.memory);
+  core.memory.maintain = async (input) => { order.push('maintain'); return originalMaintain(input); };
+  const originalAdd = core.memory.add.bind(core.memory);
+  core.memory.add = (input) => {
+    if (String(input?.id || '').startsWith('worklog:')) order.push('worklog');
+    return originalAdd(input);
+  };
+
+  async function consolidate() {
+    await core.session.ensureToday();
+    now = DAY2_TIME;
+    await core.session.ensureToday();
+    return core.session.consolidateDay(DAY1);
+  }
+
+  return { core, temp, trace, order, memoryOrganizer, consolidate, organizerSessions };
+}
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed += 1;
+  console.log(`✅ ${name}`);
+}
+
+try {
+  await test('整理提示词：日期、只整理日常、软约束和工具名齐全', () => {
+    const prompt = buildMemoryOrganizerPrompt({ day: DAY1 });
+    assert.match(prompt, /^帮我整理 2026-12-16 的记忆。/);
+    assert.match(prompt, /mcp__onefish-memory__persona_get/);
+    assert.match(prompt, /mcp__onefish-memory__memory_day_read/);
+    assert.match(prompt, /mcp__onefish-memory__memory_search/);
+    assert.match(prompt, /mcp__onefish-memory__memory_list/);
+    assert.match(prompt, /宁缺毋滥/);
+    assert.match(prompt, /core 只收身份、边界、长期承诺、不可逆事实/);
+    assert.match(prompt, /0–2 条/);
+    assert.match(prompt, /3 条也可以/);
+    assert.match(prompt, /只整理日常，工作串一律不进记忆/);
+    assert.match(prompt, /不要 update \/ supersede \/ delete 任何 `worklog:`/);
+    assert.match(prompt, /不记密码、令牌/);
+    assert.match(prompt, /不要写日志流水账/);
+    assert.match(prompt, /每天最多软删 5 条/);
+    assert.match(prompt, /目标.*core.*会被拒绝/);
+    assert.match(prompt, /简短小结/);
+    assert.throws(() => buildMemoryOrganizerPrompt({ day: 'bad' }), /day/);
+  });
+
+  await test('memory_day_read 输入：只留日常、过滤注入、分页稳定', () => {
+    const temp = tempDir('memory-day');
+    const core = createCore({ home: temp, repoRoot: ROOT });
+    const prepared = core.memoryDay.prepareInput({
+      day: DAY1,
+      events: [
+        { seq: 1, role: 'user', text: '今天有点累，晚上想早点睡。' },
+        { seq: 2, role: 'assistant', text: '【开机包】不该出现的内容' },
+        { seq: 3, role: 'assistant', text: '【工作会话完成】Work · 不该出现' },
+        { seq: 4, role: 'assistant', text: '那就早点休息。', source: { kind: 'onefish-recall' } },
+        { seq: 5, role: 'user', text: '周末去哪？' },
+      ],
+    });
+    assert.equal(prepared.count, 2);
+    const file = path.join(temp, 'state', 'memory-runs', `${DAY1}.input.jsonl`);
+    assert.equal(prepared.inputPath, file);
+    assert.ok(fs.existsSync(file));
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(lines.length, 2);
+    assert.ok(!lines.some((line) => /开机包|Work ·|onefish/.test(line.text)), '注入消息不能进输入文件');
+
+    const first = core.memoryDay.read({ day: DAY1, offset: 0, limit: 1 });
+    assert.equal(first.total, 2);
+    assert.equal(first.offset, 0);
+    assert.equal(first.limit, 1);
+    assert.equal(first.nextOffset, 1);
+    assert.equal(first.records.length, 1);
+    assert.deepEqual(first.records[0], { seq: 1, role: 'user', text: '今天有点累，晚上想早点睡。' });
+    const second = core.memoryDay.read({ day: DAY1, offset: 1, limit: 1 });
+    assert.equal(second.nextOffset, null);
+    assert.equal(second.records.length, 1);
+    assert.deepEqual(second.records[0], { seq: 5, role: 'user', text: '周末去哪？' });
+
+    // 读路径兜底：手工往文件里塞注入行，也读不出来。
+    fs.appendFileSync(file, `${JSON.stringify({ day: DAY1, seq: 99, role: 'user', text: '【记忆召回】不该读' })}\n`, 'utf8');
+    const guarded = core.memoryDay.read({ day: DAY1, offset: 0, limit: 10 });
+    assert.equal(guarded.total, 2);
+    assert.ok(!guarded.records.some((row) => /记忆召回/.test(row.text)));
+
+    assert.throws(() => core.memoryDay.read({ day: 'bad' }), /day 必须是/);
+    assert.throws(() => core.memoryDay.read({ day: DAY2 }), /没有.*日常原文输入/);
+  });
+
+  await test('删除硬权限：core 拒绝、active/knowledge 可删、5 条上限、owner 不占额度、04:00 重置', () => {
+    const temp = tempDir('memory-delete');
+    let clock = new Date(2026, 11, 17, 3, 59, 0, 0).getTime();
+    const core = createCore({
+      home: temp,
+      repoRoot: ROOT,
+      now: () => clock,
+      config: { rolloverHour: 4 },
+    });
+    const add = (text, tier, kind = 'fact') => core.memory.add({ text, tier, kind, importance: tier === 'core' ? 5 : 3 });
+    const coreEntry = add('身份：我是测试角色', 'core');
+    const active = [add('偏好一', 'active', 'preference'), add('偏好二', 'active', 'preference')];
+    const knowledge = add('黑话一', 'knowledge', 'slang');
+
+    const rejected = core.memory.removeByConsolidator(coreEntry.id);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error, 'core 删除需主人批准，请让主人/主会话决定');
+    assert.equal(core.memory.get(coreEntry.id).deletedAt, null, 'core 拒绝不能落盘');
+
+    // 主会话/主人路径：core 仍可软删，且 by=owner，不占整理分身额度。
+    const ownerCore = core.memory.remove(coreEntry.id);
+    assert.ok(ownerCore);
+    assert.equal(core.memory.get(coreEntry.id).by, 'owner');
+    assert.equal(core.memory.get(coreEntry.id).meta?.memoryOrganizer, undefined);
+
+    const first = core.memory.removeByConsolidator(active[0].id);
+    assert.equal(first.ok, true);
+    assert.equal(first.deletedToday, 1);
+    assert.equal(first.entry.by, 'consolidator');
+    assert.equal(first.entry.meta.memoryOrganizer, true);
+    assert.equal(core.memory.removeByConsolidator(knowledge.id).ok, true, 'knowledge 可删');
+    assert.equal(core.memory.remove(active[1].id).by, 'owner', 'owner 删除走原语义');
+    assert.equal(core.memory.removeByConsolidator(active[1].id).ok, false, '已经由 owner 删掉的条目不能再删');
+
+    // 再删 2 条凑满 5 条整理额度。
+    const extra = [add('偏好三', 'active', 'preference'), add('偏好四', 'active', 'preference')];
+    assert.equal(core.memory.removeByConsolidator(extra[0].id).deletedToday, 3);
+    assert.equal(core.memory.removeByConsolidator(extra[1].id).deletedToday, 4);
+    const fifth = add('偏好五', 'active', 'preference');
+    assert.equal(core.memory.removeByConsolidator(fifth.id).deletedToday, 5);
+
+    const sixth = add('偏好六', 'active', 'preference');
+    const over = core.memory.removeByConsolidator(sixth.id);
+    assert.equal(over.ok, false);
+    assert.match(over.error, new RegExp(`最多软删 ${MEMORY_ORGANIZER_MAX_DELETES_PER_DAY} 条`));
+    assert.equal(core.memory.get(sixth.id).deletedAt, null, '第 6 条拒绝不能落盘');
+    assert.ok(core.memory.list({ tier: 'active', limit: 100 }).some((row) => row.id === sixth.id), '第 6 条仍在 active');
+
+    // 04:00 换逻辑日后额度重置。
+    clock = new Date(2026, 11, 17, 4, 0, 0, 0).getTime();
+    const nextDay = core.memory.removeByConsolidator(sixth.id);
+    assert.equal(nextDay.ok, true);
+    assert.equal(nextDay.deletedToday, 1);
+  });
+
+  await test('回归：真实 createDshMemoryOrganizer 直连 core，consolidateDay 不把对象当函数调用', async () => {
+    const rig = createRig();
+    assert.equal(typeof rig.memoryOrganizer, 'object', '适配器应返回 { organize } 对象');
+    assert.equal(typeof rig.memoryOrganizer.organize, 'function');
+    assert.notEqual(typeof rig.memoryOrganizer, 'function', '回归场景要求不包函数包装器');
+    const result = await rig.consolidate();
+    assert.equal(result.status, 'consolidated');
+    assert.equal(result.incomplete, undefined);
+    const entry = rig.core.session.status().recent.find((item) => item.day === DAY1);
+    assert.doesNotMatch(String(entry.lastError || ''), /memoryOrganizer is not a function/);
+    assert.equal(entry.lastError, '');
+    assert.equal(rig.trace.create.length, 1);
+    assert.equal(rig.trace.create[0].agentPreset, 'onefish-memory');
+    assert.ok(fs.existsSync(path.join(rig.temp, 'state', 'memory-runs', `${DAY1}.md`)), '真实整理器的小结应落盘');
+  });
+
+  await test('日终编排：创建 onefish-memory 会话、prompt 带日期、等 turn/end、记成功', async () => {
+    const rig = createRig();
+    const { core, temp, trace } = rig;
+    const result = await rig.consolidate();
+
+    assert.equal(result.status, 'consolidated');
+    assert.ok(result.memoryConsolidatedAt > 0);
+    const entry = core.session.status().recent.find((item) => item.day === DAY1);
+    assert.equal(entry.status, 'consolidated');
+    assert.ok(entry.memoryConsolidatedAt > 0);
+
+    assert.equal(trace.create.length, 1);
+    assert.equal(trace.create[0].agentPreset, 'onefish-memory');
+    assert.deepEqual(trace.rename, [{ sessionId: 'organizer-1', title: `memory-organize-${DAY1}` }]);
+    assert.equal(trace.prompt.length, 1);
+    assert.match(trace.prompt[0].text, /^帮我整理 2026-12-16 的记忆。/);
+    assert.match(trace.prompt[0].text, /只整理日常/);
+    assert.ok(trace.eventsCalls.get('organizer-1') >= 2, '要先看到过渡话再等到 turn/end');
+    assert.deepEqual(trace.archived.map((item) => item.sessionId), ['organizer-1'], '整理结束要归档会话');
+
+    // 输入文件只含分类后的日常，工作与注入都不进。
+    const inputFile = path.join(temp, 'state', 'memory-runs', `${DAY1}.input.jsonl`);
+    const input = fs.readFileSync(inputFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(input.length, 2, '只应有 2 条日常消息');
+    assert.ok(input.some((row) => /有点累/.test(row.text)));
+    assert.ok(!input.some((row) => /OneFish|abc123|commit|测试通过|Work ·/.test(row.text)), '工作串不能进整理输入');
+    assert.ok(!input.some((row) => /开机包|工作会话完成/.test(row.text)), 'onefish-* 注入不能进整理输入');
+
+    // 小结取最终助手正文，不取过渡话，且落盘。
+    const summary = fs.readFileSync(path.join(temp, 'state', 'memory-runs', `${DAY1}.md`), 'utf8').trim();
+    assert.equal(summary, FINAL_SUMMARY);
+    assert.doesNotMatch(summary, /我先读一下/);
+    assert.equal(core.memoryDay.readSummary(DAY1), FINAL_SUMMARY);
+  });
+
+  await test('日终失败：整理会话 turn/end=aborted → failures → pending，会话仍归档', async () => {
+    const rig = createRig({ organizerMode: 'abort' });
+    const result = await rig.consolidate();
+    assert.equal(result.incomplete, true);
+    assert.equal(result.status, 'pending');
+    assert.match(result.failures.join(' '), /记忆整理：.*aborted/);
+    assert.equal(result.memoryConsolidatedAt ?? 0, 0);
+    assert.equal(rig.core.session.status().recent.find((item) => item.day === DAY1).status, 'pending');
+    assert.equal(fs.existsSync(path.join(rig.temp, 'state', 'memory-runs', `${DAY1}.md`)), false);
+    assert.deepEqual(rig.trace.archived.map((item) => item.sessionId), ['organizer-1']);
+  });
+
+  await test('日终超时：整理会话没有 turn/end → failures → pending', async () => {
+    const rig = createRig({ organizerMode: 'timeout' });
+    const result = await rig.consolidate();
+    assert.equal(result.incomplete, true);
+    assert.equal(result.status, 'pending');
+    assert.match(result.failures.join(' '), /记忆整理：.*超时/);
+    assert.equal(result.memoryConsolidatedAt ?? 0, 0);
+    assert.deepEqual(rig.trace.archived.map((item) => item.sessionId), ['organizer-1']);
+  });
+
+  await test('无日常素材：不调用整理分身，直接记完成', async () => {
+    const rig = createRig({ messages: [...WORK_MESSAGES, ...INJECTED_MESSAGES] });
+    const result = await rig.consolidate();
+    assert.equal(result.status, 'consolidated');
+    assert.ok(result.memoryConsolidatedAt > 0);
+    assert.equal(rig.trace.create.length, 0, '没有日常素材不应创建整理会话');
+    assert.equal(fs.existsSync(path.join(rig.temp, 'state', 'memory-runs', `${DAY1}.input.jsonl`)), false);
+  });
+
+  await test('日终顺序不回退：归档 → 分域 → 维护 → 整理分身 → 摘要 → 结论 → worklog', async () => {
+    const rig = createRig();
+    rig.core.workLog.append({
+      day: DAY1,
+      at: DAY1_TIME,
+      sessionId: 'work-session-1',
+      turn: 1,
+      title: 'Work · 顺序测试',
+      task: '顺序测试',
+      status: 'done',
+      project: { name: 'OneFish', root: 'C:/repo/OneFish' },
+      summary: '顺序测试完成',
+      commits: ['abc123'],
+    });
+    const result = await rig.consolidate();
+    assert.equal(result.status, 'consolidated');
+    assert.deepEqual(rig.order, ['archive', 'classify', 'maintain', 'organize', 'summary', 'conclusion', 'worklog']);
+    const worklog = rig.core.memory.list({ tier: 'active', limit: 100 }).find((row) => row.id === `worklog:${DAY1}`);
+    assert.ok(worklog, 'worklog 条目仍应在最后写入');
+  });
+
+  await test('接线检查：分类/摘要/结论仍是 core completion，日终整理只走 onefish-memory', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'lib', 'index.js'), 'utf8');
+    assert.match(source, /createDshCompletion\(\{[\s\S]*?preset: 'onefish-core'/);
+    assert.match(source, /createDshMemoryOrganizer\(\{[\s\S]*?preset: 'onefish-memory'/);
+    assert.doesNotMatch(source, /memory\.consolidate\(/, '旧 JSON 整理路径不能再接回日终');
+  });
+
+  console.log(`✅ 记忆整理（agent 式）测试通过（${passed} 项）`);
+} finally {
+  for (const dir of tempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+}

@@ -16,9 +16,11 @@ import { createCore } from './core/index.js';
 import { DEFAULT_CONFIG, normalizeConfig, normalizeDayKey } from './core/index.js';
 import { createDshSessionAdapter } from './core/adapters/dsh/session-adapter.js';
 import { createDshCompletion } from './core/adapters/dsh/completion.js';
+import { createDshMemoryOrganizer } from './core/adapters/dsh/memory-organizer.js';
 import { createDshComponentBroker } from './core/adapters/dsh/component-broker.js';
 import { registerChildComponents } from './core/adapters/dsh/component-host.js';
 import { createWorkSessionTools } from './work-sessions.js';
+import { createMemoryToolGuard } from './memory-tool-guard.js';
 import { createContextInjector } from './context-injector.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,20 +74,24 @@ export async function apply(ctx) {
     logger: (...args) => console.log('[onefish-core]', ...args),
   });
 
-  let core;
-  const memoryConsolidator = memoryCompletion
-    ? async ({ day, digest, events }) => {
-      const result = await core.memory.consolidate({ day, digest, events, complete: memoryCompletion.complete });
-      core.log(`模型记忆提炼完成：${day} 应用 ${result.applied.length} / 跳过 ${result.skipped.length}`);
-      return result;
-    }
+  // 日终记忆整理改走 onefish-memory 分身会话；分类/摘要/工作结论仍用 core preset
+  // 的一次性补全（memoryCompletion），两者互不替代。
+  const memoryOrganizer = ctx.sessionController
+    ? createDshMemoryOrganizer({
+      sessionController: ctx.sessionController,
+      workspaceRegistry,
+      preset: 'onefish-memory',
+      cwd: REPO_ROOT,
+      logger: (...args) => console.log('[onefish-core]', ...args),
+    })
     : null;
 
+  let core;
   core = createCore({
     repoRoot: REPO_ROOT,
     logger: (...args) => console.log('[onefish-core]', ...args),
     sessionAdapter,
-    memoryConsolidator,
+    memoryOrganizer,
     memoryComplete: memoryCompletion ? memoryCompletion.complete : null,
     idlePrompt: ctx.sessionController
       ? async ({ sessionId, text, requestId = randomUUID() }) => {
@@ -148,6 +154,14 @@ export async function apply(ctx) {
     logger: (...args) => core.log(...args),
   });
   const disposeWorkTools = workTools.register();
+
+  // 记忆整理分身的运行时工具面兜底：DSH 的 mcp-resources 会自动注入通用资源工具，
+  // 这里在 agent/created / tools/change 时把白名单外的工具摘掉（只处理 onefish-memory）。
+  const memoryToolGuard = createMemoryToolGuard({
+    ctx,
+    logger: (...args) => core.log(...args),
+  });
+  const disposeMemoryToolGuard = memoryToolGuard.register();
 
   // 开机包 / 时间戳 / 记忆召回在 agent/pre-step 里作为 user 消息注入：
   // developer/message 会被 DSH 的 projectToolUpdates 丢弃，模型看不到。
@@ -829,6 +843,7 @@ export async function apply(ctx) {
         try { Promise.resolve(handle?.stop?.()).catch((error) => core.log(`子组件停止失败：${error?.message ?? error}`)); } catch {}
       }
       try { disposeWorkTools?.(); } catch {}
+      try { disposeMemoryToolGuard?.(); } catch {}
       try { disposeContextInjector?.(); } catch {}
       for (const dispose of disposers.splice(0)) { try { dispose?.(); } catch {} }
     });

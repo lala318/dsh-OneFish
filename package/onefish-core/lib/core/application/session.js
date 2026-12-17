@@ -14,6 +14,7 @@ import { timestampText } from '../domain/timestamp.js';
 import { buildDigest, normalizeRecords } from '../domain/consolidation.js';
 import { usableMessages } from '../domain/day-messages.js';
 import { buildWorklogMemory } from '../domain/worklog-memory.js';
+import { buildMemoryOrganizerPrompt } from './memory-organizer.js';
 
 function safeLimit(value, fallback = 20, max = 100) {
   const n = Number(value);
@@ -29,7 +30,8 @@ export function createSessionService({
   recall = null,
   workLog = null,
   memoryMaintenance = null,
-  memoryConsolidator = null,
+  memoryOrganizer = null,
+  memoryDay = null,
   memoryAdd = null,
   dayClassifier = null,
   daySummarizer = null,
@@ -442,11 +444,11 @@ export function createSessionService({
   }
 
   /**
-   * 整理某天：写档案 → 记忆维护 → 模型提炼 → 日摘要 → 结论提炼 → 工作记忆条目。
+   * 整理某天：写档案 → 记忆维护 → 记忆整理分身 → 日摘要 → 结论提炼 → 工作记忆条目。
    *
    * 关键约束：`consolidated` 只能最后写。派生步骤各自用时间戳记账，失败就把整天
    * 退回 pending，交给 runPending 重试；已经在旧版本里被标成 consolidated 的天，
-   * 只补摘要，不重跑模型提炼。
+   * 只补摘要，不重跑记忆整理。
    */
   async function consolidateDay(dayInput, { force = false, sessionId = '' } = {}) {
     const day = normalizeDayKey(dayInput);
@@ -503,7 +505,8 @@ export function createSessionService({
           });
         } catch (error) {
           classificationFailed = true;
-          failures.push(`对话分域：${String(error?.message ?? error)}`);
+          const message = String(error?.message ?? error);
+          failures.push(message.startsWith('对话分域：') ? message : `对话分域：${message}`);
         }
       } else if (result.count > 0) {
         // 没有分域器的旧装配：没有域可分，全部可用消息按日常处理，不额外调用模型。
@@ -528,12 +531,12 @@ export function createSessionService({
           failures.push(`记忆维护：${String(error?.message ?? error)}`);
         }
       }
-      if (!classificationFailed && memoryConsolidator && !consolidateDone) {
-        // ADR-0010 §4.3：整理器只吃日常集合，digest 由日常 events 用 buildDigest
-        // 重拼，不再读整天 digest 文件；工作集合与 work/log/<day>.jsonl 都不进这里。
+      if (!classificationFailed && memoryOrganizer && !consolidateDone) {
+        // ADR-0010 §4.3：整理分身只吃日常集合，工作集合与 work/log/<day>.jsonl 都不进这里。
+        // 整理输入先落成只读文件，memory_day_read 再分页读；整理器提示词也写死只整理日常。
         if (!dailyEvents.length) {
           // 当天没有日常素材（只有工作、或压根没消息）：不调模型，记一笔完成，
-          // 免得每次 pending 重跑都空跑一次整理器。
+          // 免得每次 pending 重跑都空跑一次整理。
           updated = patch({ memoryConsolidatedAt: now() }) || updated;
         } else {
           try {
@@ -543,10 +546,39 @@ export function createSessionService({
               messages: dailyEvents,
               sourceHash: result.sourceHash,
             });
-            await memoryConsolidator({ day, digest, events: dailyEvents, sessionId: entry.sessionId });
-            updated = patch({ memoryConsolidatedAt: now() }) || updated;
+            const prepared = memoryDay
+              ? memoryDay.prepareInput({
+                day,
+                events: dailyEvents,
+                skipPrefixes: options.recall?.skipPrefixes || [],
+              })
+              : null;
+            if (prepared && prepared.count === 0) {
+              // 过滤注入后一条日常都不剩：同样不建整理会话，直接记完成。
+              updated = patch({ memoryConsolidatedAt: now() }) || updated;
+              logger(`当天没有日常素材，跳过记忆整理：${day}`);
+            } else {
+              const prompt = buildMemoryOrganizerPrompt({ day });
+              // 整理器是 adapter 对象（createDshMemoryOrganizer 返回 { organize }），不是裸函数；
+              // 和 dayClassifier / daySummarizer / workConclusionExtractor 一样按对象调用。
+              const summary = await memoryOrganizer.organize({
+                day,
+                digest,
+                events: dailyEvents,
+                prompt,
+                dayInputPath: prepared?.inputPath || '',
+                sourceHash: result.sourceHash,
+                sessionId: entry.sessionId,
+              });
+              const summaryText = String(summary ?? '').trim();
+              if (!summaryText) throw new Error('记忆整理会话没有返回小结');
+              if (memoryDay) memoryDay.writeSummary(day, summaryText);
+              else logger(`记忆整理小结 ${day}：${summaryText}`);
+              updated = patch({ memoryConsolidatedAt: now() }) || updated;
+              logger(`记忆整理完成：${day}（新增/更新/替代/软删见 state/memory-runs/${day}.md）`);
+            }
           } catch (error) {
-            failures.push(`记忆提炼：${String(error?.message ?? error)}`);
+            failures.push(`记忆整理：${String(error?.message ?? error)}`);
           }
         }
       }

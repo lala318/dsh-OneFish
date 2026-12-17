@@ -3,7 +3,8 @@
  * preset 工具面回归：
  *   - onefish-core 不再带执行类工具，只留只读 fs + search-only web；
  *   - onefish-work 带齐读写/命令/web；
- *   - 两个 preset 的 id 与行 id 不重复。
+ *   - onefish-memory 只有 memory profile 的 MCP 工具，不带任何别的工具；
+ *   - 三个 preset 的 id 与行 id 不重复。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,10 +21,16 @@ const definitions = new Map(rows.map((row) => [row.config?.id, row.config]));
 
 const core = definitions.get('onefish-core');
 const work = definitions.get('onefish-work');
+const memory = definitions.get('onefish-memory');
 assert.ok(core, '缺少 onefish-core preset');
 assert.ok(work, '缺少 onefish-work preset');
+assert.ok(memory, '缺少 onefish-memory preset');
 assert.notEqual(core.id, work.id);
+assert.notEqual(core.id, memory.id);
+assert.notEqual(work.id, memory.id);
 assert.ok(Number(work.order) > Number(core.order), '工作 preset 应排在后面');
+assert.ok(Number(memory.order) > Number(work.order), '记忆整理 preset 应排在最后');
+assert.equal(rows.find((row) => row.config?.id === 'onefish-memory')?.id, 'preset-onefish-memory');
 
 function idsOf(preset) {
   return new Set((preset.plugins || []).map((row) => row.id));
@@ -31,8 +38,10 @@ function idsOf(preset) {
 
 const coreIds = idsOf(core);
 const workIds = idsOf(work);
+const memoryIds = idsOf(memory);
 assert.equal(coreIds.size, (core.plugins || []).length, 'onefish-core 的行 id 必须唯一');
 assert.equal(workIds.size, (work.plugins || []).length, 'onefish-work 的行 id 必须唯一');
+assert.equal(memoryIds.size, (memory.plugins || []).length, 'onefish-memory 的行 id 必须唯一');
 
 // OneFish：不再有执行类工具
 for (const removed of ['tool-bash', 'tool-pwsh', 'tool-fs-search', 'tool-jobs', 'tool-subagent', 'tool-subagent-control']) {
@@ -97,5 +106,33 @@ assert.match(workPrompt, /验收标准/, '交付自查缺少逐条核对验收�
 assert.match(workPrompt, /未交/, '交付自查缺少「未交」标记');
 assert.match(workPrompt, /推断/, '交付自查缺少「推断」标记');
 assert.doesNotMatch(corePrompt, /交付自查/, 'onefish-core 主会话提示词不得出现交付自查');
+
+// ── 记忆整理 preset：只挂 memory profile 的 MCP，不装任何别的工具插件 ──
+assert.deepEqual([...memoryIds].sort(), ['mcp-onefish-memory', 'persona']);
+for (const forbidden of [
+  'tool-bash', 'tool-pwsh', 'tool-fs', 'tool-fs-search', 'tool-web', 'tool-jobs', 'tool-todo',
+  'tool-ask-user', 'mcp-onefish-core', 'mcp-onefish-bili', 'mcp-onefish-self-reminder', 'compaction',
+]) {
+  assert.ok(!memoryIds.has(forbidden), `onefish-memory 不应包含 ${forbidden}`);
+}
+assert.ok(!(memory.plugins || []).some((row) => /^@deepseek-ai\/dsh-tool-/.test(String(row.name || ''))),
+  'onefish-memory 不应安装任何 dsh-tool-* 工具插件');
+assert.ok(!(memory.plugins || []).some((row) => String(row.name || '').includes('tool-subagent')), '不应挂 subagent');
+const memoryMcp = memory.plugins.find((row) => row.id === 'mcp-onefish-memory');
+assert.ok(memoryMcp, 'onefish-memory 缺少 mcp-onefish-memory');
+assert.equal(memoryMcp.config?.serverName, 'onefish-memory');
+assert.equal(memoryMcp.config?.env?.ONEFISH_MCP_PROFILE, 'memory');
+assert.equal(memoryMcp.config?.failOnStartupError, false);
+assert.equal(workIds.has('mcp-onefish-memory'), false, 'onefish-work 不应包含记忆整理 MCP');
+assert.equal(coreIds.has('mcp-onefish-memory'), false, 'onefish-core 不应包含记忆整理 MCP');
+const memoryPersona = memory.plugins.find((row) => row.id === 'persona');
+const memoryPrompt = String(memoryPersona?.config?.prefix || '');
+assert.match(memoryPrompt, /记忆整理分身/);
+assert.match(memoryPrompt, /persona_get/);
+assert.match(memoryPrompt, /mcp__onefish-memory__memory_day_read/);
+assert.match(memoryPrompt, /不是.*陪聊/, '记忆整理 persona 要写明不是陪聊');
+assert.match(memoryPrompt, /只交一段简短.*小结/, '记忆整理 persona 要写明最后只交小结');
+assert.match(memoryPrompt, /每天最多软删 5 条/);
+assert.doesNotMatch(memoryPrompt, /work_start/, '记忆整理分身不应被教用 work_start');
 
 console.log('✅ preset 工具面测试通过');

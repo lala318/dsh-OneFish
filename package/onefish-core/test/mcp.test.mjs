@@ -37,9 +37,11 @@ try {
     await client.connect(transport);
     const list = await client.listTools();
     const names = list.tools.map((tool) => tool.name);
-    for (const name of ['persona_get', 'memory_search', 'memory_add', 'memory_update', 'memory_delete', 'memory_list', 'memory_archive_search', 'session_get']) {
+    for (const name of ['persona_get', 'memory_search', 'memory_add', 'memory_update', 'memory_delete', 'memory_list', 'memory_archive_search', 'session_get', 'board_read', 'board_write']) {
       assert.ok(names.includes(name), `应注册工具：${name}`);
     }
+    assert.equal(names.includes('board_add'), false, '旧工具 board_add 应已删除');
+    assert.equal(names.includes('board_delete'), false, '旧工具 board_delete 应已删除');
 
     const persona = await client.callTool({ name: 'persona_get', arguments: {} });
     assert.match(String(persona.content?.[0]?.text || ''), /MCP 测试人格/);
@@ -52,6 +54,60 @@ try {
 
     const searched = await client.callTool({ name: 'memory_search', arguments: { query: 'MCP', k: 5 } });
     assert.match(String(searched.content?.[0]?.text || ''), /MCP 写入的记忆/);
+
+    // 留言板 MCP 端到端：空 → 写入 → read → 覆盖更短 → 超 400 报错 → 清空
+    const boardEmpty = await client.callTool({ name: 'board_read', arguments: {} });
+    assert.deepEqual(
+      JSON.parse(String(boardEmpty.content?.[0]?.text || '{}')),
+      { text: '', used: 0, limit: 400 },
+    );
+
+    const boardWritten = await client.callTool({
+      name: 'board_write',
+      arguments: { text: '第一行\r\n第二行' },
+    });
+    assert.deepEqual(
+      JSON.parse(String(boardWritten.content?.[0]?.text || '{}')),
+      { text: '第一行\n第二行', used: 7, limit: 400 },
+    );
+    const boardRead = await client.callTool({ name: 'board_read', arguments: {} });
+    assert.deepEqual(
+      JSON.parse(String(boardRead.content?.[0]?.text || '{}')),
+      { text: '第一行\n第二行', used: 7, limit: 400 },
+    );
+
+    const boardShort = await client.callTool({ name: 'board_write', arguments: { text: '更短' } });
+    assert.deepEqual(
+      JSON.parse(String(boardShort.content?.[0]?.text || '{}')),
+      { text: '更短', used: 2, limit: 400 },
+    );
+    const boardReadShort = await client.callTool({ name: 'board_read', arguments: {} });
+    assert.deepEqual(
+      JSON.parse(String(boardReadShort.content?.[0]?.text || '{}')),
+      { text: '更短', used: 2, limit: 400 },
+    );
+
+    const boardTooLong = await client.callTool({ name: 'board_write', arguments: { text: '长'.repeat(401) } });
+    assert.equal(boardTooLong.isError, true);
+    assert.match(String(boardTooLong.content?.[0]?.text || ''), /当前 401 字/);
+    assert.match(String(boardTooLong.content?.[0]?.text || ''), /上限 400 字/);
+    const boardAfterTooLong = await client.callTool({ name: 'board_read', arguments: {} });
+    assert.deepEqual(
+      JSON.parse(String(boardAfterTooLong.content?.[0]?.text || '{}')),
+      { text: '更短', used: 2, limit: 400 },
+      '超长拒绝后不落盘',
+    );
+
+    const boardCleared = await client.callTool({ name: 'board_write', arguments: { text: '' } });
+    assert.deepEqual(
+      JSON.parse(String(boardCleared.content?.[0]?.text || '{}')),
+      { text: '', used: 0, limit: 400 },
+    );
+    const boardReadCleared = await client.callTool({ name: 'board_read', arguments: {} });
+    assert.deepEqual(
+      JSON.parse(String(boardReadCleared.content?.[0]?.text || '{}')),
+      { text: '', used: 0, limit: 400 },
+    );
 
     const sessions = await client.callTool({ name: 'session_get', arguments: {} });
     assert.match(String(sessions.content?.[0]?.text || ''), /stats/);

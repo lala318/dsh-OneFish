@@ -270,6 +270,7 @@ try {
   const when = registered[0].options.when;
   assert.equal(when({ agent: { session: { preset: 'onefish-core' } } }), true);
   assert.equal(when({ agent: { session: { preset: 'onefish-work' } } }), false);
+  assert.equal(when({ agent: { session: { preset: 'onefish-memory' } } }), false, '记忆整理分身不能看到 work_*');
   assert.equal(when({ agent: { session: { preset: 'standard' } } }), false);
   const whenOfMain = (name) => registered.find((row) => row.definition.name === name).options.when;
   for (const name of ['work_log', 'work_log_note']) {

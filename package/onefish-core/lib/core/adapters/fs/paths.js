@@ -40,6 +40,13 @@ export function resolveCoreHome(explicit = '') {
   return path.join(DSH_HOME, DATA_DIR_NAME);
 }
 
+/** 角色目录下的留言板文件；没有当前角色时放数据根。 */
+export function characterBoardFile(paths, characterId = '') {
+  const id = String(characterId || '').trim();
+  const base = id ? path.join(paths.charactersDir, id) : paths.home;
+  return path.join(base, 'board.txt');
+}
+
 export function createCorePaths({ home = '', repoRoot = process.cwd() } = {}) {
   const coreHome = resolveCoreHome(home);
   const cacheHome = path.join(DSH_HOME, 'cache', CACHE_DIR_NAME);

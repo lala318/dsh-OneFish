@@ -7,10 +7,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createCore } from '../lib/core/index.js';
-import { distillDay } from '../lib/core/application/boot-pack.js';
+import { boardSection, distillDay } from '../lib/core/application/boot-pack.js';
 import { usableMessages } from '../lib/core/domain/day-messages.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-boot-pack-test-'));
+const previousHome = process.env.ONEFISH_CORE_HOME;
+process.env.ONEFISH_CORE_HOME = temp;
 try {
   const core = createCore({ home: temp, repoRoot: path.resolve(import.meta.dirname, '../..') });
   core.persona.update('# 测试人格\n\n说话简短。\n');
@@ -42,6 +44,7 @@ try {
   assert.match(text, /【昨天 2026-11-12】/);
   assert.match(text, /昨天在重构/);
   assert.match(text, /【使用方式】/);
+  assert.doesNotMatch(text, /【留言板】/, '空留言板不出段');
   assert.ok(text.length >= 200);
   assert.match(text, /消息可能来自 DSH 原生对话窗口或频道组件/);
   assert.match(text, /使用当前可用的频道发送工具/);
@@ -89,7 +92,36 @@ try {
   assert.equal(core.archive.summaryStatus('2026-11-19').status, 'done');
   assert.equal(core.bootPack.describe({ day: '2026-11-30' }).summary.status, 'none');
 
+  // 留言板：有内容时在【时间】之后、【核心记忆】之前，原文照搬并保留内部换行。
+  core.board.write({ text: '昨天没说完的话\n  今天打算碰的话题' });
+  const withBoard = core.bootPack.build({ day: '2026-11-15' });
+  const timeAt = withBoard.indexOf('【时间】');
+  const boardAt = withBoard.indexOf('【留言板】');
+  const coreMemoryAt = withBoard.indexOf('【核心记忆】');
+  assert.ok(timeAt >= 0 && boardAt > timeAt && coreMemoryAt > boardAt, '【留言板】应在【时间】之后、【核心记忆】之前');
+  assert.equal(
+    withBoard.slice(boardAt, coreMemoryAt),
+    '【留言板】\n昨天没说完的话\n  今天打算碰的话题\n\n',
+    '留言板原文照搬（含内部换行和缩进），紧跟核心记忆',
+  );
+  assert.match(withBoard, /留言板用 mcp__onefish-core__board_read \/ board_write 读写。/);
+  assert.equal(boardSection(''), '', '空文本不出段');
+  assert.equal(boardSection('   \n '), '', '纯空白不出段');
+
+  const emojiBoard = boardSection('😀'.repeat(400));
+  assert.ok(emojiBoard.includes('😀'.repeat(400)), '开机包不能按 UTF-16 截断 emoji 留言');
+  assert.equal(Array.from(emojiBoard).length, 406);
+
+  // 异常超长：整段兜底 420 字（按码点计），截断加「…」。
+  const capped = boardSection('长'.repeat(500));
+  assert.equal(Array.from(capped).length, 420);
+  assert.equal(capped.length, 420);
+  assert.ok(capped.endsWith('…'));
+  assert.match(capped, /^【留言板】\n长长/);
+
   console.log('✅ 开机包测试通过');
 } finally {
+  if (previousHome === undefined) delete process.env.ONEFISH_CORE_HOME;
+  else process.env.ONEFISH_CORE_HOME = previousHome;
   fs.rmSync(temp, { recursive: true, force: true });
 }

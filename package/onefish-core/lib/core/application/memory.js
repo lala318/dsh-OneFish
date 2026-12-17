@@ -4,7 +4,7 @@
  * 存储位置和文件布局由 adapters/fs/memory-store 负责；这里只做规则和排序。
  */
 import { memoryScore, retentionOf } from '../domain/memory-score.js';
-import { normalizeDayKey } from '../domain/day.js';
+import { dayKeyOf, normalizeDayKey } from '../domain/day.js';
 import {
   buildConsolidatePrompt,
   parseConsolidateOutput,
@@ -12,6 +12,7 @@ import {
   applyConsolidateOps,
   dropWorklogOps,
 } from './memory-consolidate.js';
+import { MEMORY_ORGANIZER_MAX_DELETES_PER_DAY } from './memory-organizer.js';
 
 function safeLimit(value, fallback = 20, max = 100) {
   const n = Number(value);
@@ -19,7 +20,14 @@ function safeLimit(value, fallback = 20, max = 100) {
   return Math.min(max, Math.round(n));
 }
 
-export function createMemoryService({ store, persona, logger = () => {}, vectorFactory = null } = {}) {
+export function createMemoryService({
+  store,
+  persona,
+  logger = () => {},
+  vectorFactory = null,
+  now = () => Date.now(),
+  rolloverHour = 4,
+} = {}) {
   if (!store) throw new Error('memory store is required');
   const vectors = new Map();
 
@@ -129,6 +137,67 @@ export function createMemoryService({ store, persona, logger = () => {}, vectorF
     const result = space().softDelete(String(id || ''), 'owner');
     if (result) vectorFor(space())?.invalidate();
     return result;
+  }
+
+  /** 主会话/主人视角的单条读取，包含已删除与 superseded 条目。 */
+  function get(id) {
+    const row = space().get(String(id || ''));
+    if (!row) return null;
+    return { ...row, retention: retentionOf(row), score: memoryScore(row) };
+  }
+
+  /**
+   * 记忆整理分身的软删入口：只硬执行「core 需主人批准」和「每天最多 5 条」。
+   *
+   * 额度按逻辑日（rolloverHour）算，只统计带 memoryOrganizer 标记、by=consolidator
+   * 的删除；主会话/主人的 remove() 走另一条路，不占额度。删除仍只是软删。
+   */
+  function removeByConsolidator(id) {
+    const s = space();
+    const key = String(id || '');
+    const target = s.get(key);
+    if (!target) return { ok: false, error: `没有找到记忆：${key}` };
+    if (target.tier === 'core') {
+      return { ok: false, error: 'core 删除需主人批准，请让主人/主会话决定' };
+    }
+    if (target.tier !== 'active' && target.tier !== 'knowledge') {
+      return { ok: false, error: `只能删除 active / knowledge 层，当前是 ${target.tier || '未知'}` };
+    }
+    if (target.deletedAt) return { ok: false, error: `记忆已删除：${key}` };
+
+    const at = Number(now());
+    const logicalDay = dayKeyOf(at, { rolloverHour });
+    const used = s.list({ status: '', includeDeleted: true, limit: 0 }).filter((row) => (
+      row.by === 'consolidator'
+      && row.meta?.memoryOrganizer === true
+      && Number(row.meta?.memoryOrganizerDeletedAt) > 0
+      && dayKeyOf(Number(row.meta.memoryOrganizerDeletedAt), { rolloverHour }) === logicalDay
+    )).length;
+    if (used >= MEMORY_ORGANIZER_MAX_DELETES_PER_DAY) {
+      return {
+        ok: false,
+        error: `今天记忆整理最多软删 ${MEMORY_ORGANIZER_MAX_DELETES_PER_DAY} 条，今天的额度已用完`,
+      };
+    }
+
+    const entry = s.update(key, {
+      deletedAt: at,
+      by: 'consolidator',
+      meta: {
+        ...(target.meta || {}),
+        memoryOrganizer: true,
+        memoryOrganizerDeletedAt: at,
+        memoryOrganizerDeletedDay: logicalDay,
+      },
+    });
+    if (!entry) return { ok: false, error: `没有找到记忆：${key}` };
+    vectorFor(s)?.invalidate();
+    return {
+      ok: true,
+      entry,
+      deletedToday: used + 1,
+      dailyLimit: MEMORY_ORGANIZER_MAX_DELETES_PER_DAY,
+    };
   }
 
   /** 用一条新事实替代旧事实：旧条目保留但不再注入/检索。 */
@@ -271,7 +340,7 @@ export function createMemoryService({ store, persona, logger = () => {}, vectorF
   }
 
   return {
-    resolveDirs, search, add, update, remove, supersede, list, recallCandidates, stats, blocks, health, maintain,
-    consolidationPrompt, applyConsolidation, consolidate,
+    resolveDirs, search, add, update, remove, get, removeByConsolidator, supersede, list, recallCandidates,
+    stats, blocks, health, maintain, consolidationPrompt, applyConsolidation, consolidate,
   };
 }

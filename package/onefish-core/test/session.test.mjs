@@ -63,7 +63,7 @@ try {
     home: temp,
     repoRoot: path.resolve(import.meta.dirname, '../..'),
     sessionAdapter: adapter,
-    memoryConsolidator: async ({ day, digest }) => { consolidatedCalls.push({ day, digest }); },
+    memoryOrganizer: { organize: async ({ day, digest }) => { consolidatedCalls.push({ day, digest }); return '整理完成'; } },
     memoryComplete: async (prompt) => {
       const text = String(prompt);
       if (text.includes('【待分类消息】')) {
@@ -242,7 +242,7 @@ try {
       home: temp2,
       repoRoot: path.resolve(import.meta.dirname, '../..'),
       sessionAdapter: adapter2,
-      memoryConsolidator: async () => { if (failConsolidate) throw new Error('model down'); },
+      memoryOrganizer: { organize: async () => { if (failConsolidate) throw new Error('model down'); return '整理完成'; } },
       now: () => now,
       config: { autoConsolidate: false, consolidateOnBootstrap: false, rolloverHour: 4, workspacePath: temp2, workspaceTitle: 'onefish' },
     });
@@ -251,7 +251,7 @@ try {
     await retryCore.session.ensureToday();
     const incomplete = await retryCore.session.consolidateDay('2026-11-15');
     assert.equal(incomplete.incomplete, true);
-    assert.match(incomplete.failures.join(' '), /记忆提炼/);
+    assert.match(incomplete.failures.join(' '), /记忆整理/);
     assert.equal(retryCore.session.status().recent.find((item) => item.day === '2026-11-15').status, 'pending');
 
     failConsolidate = false;

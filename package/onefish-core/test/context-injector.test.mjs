@@ -76,13 +76,18 @@ assert.deepEqual(preparedCalls.at(-1), {
   sessionId: 'owner-1', turn: 2, step: 1, userText: 'hello', hasUserMessage: true,
 });
 
-// 非 onefish-core：原样放行
+// 非 onefish-core：原样放行（worker / 记忆整理分身都不能拿到开机包或召回）
 const workDecision = await listener(
   { ...payload, agent: { session: { id: 'owner-1', preset: 'onefish-work' } } },
   next([original]),
 );
 assert.deepEqual(workDecision.messages, [original]);
-assert.equal(preparedCalls.length, 1, '非 OneFish 不应调用 prepareContext');
+const memoryDecision = await listener(
+  { ...payload, agent: { session: { id: 'owner-1', preset: 'onefish-memory' } } },
+  next([original]),
+);
+assert.deepEqual(memoryDecision.messages, [original], '记忆整理分身不能注入开机包/召回/时间戳');
+assert.equal(preparedCalls.length, 1, '非 OneFish 主会话不应调用 prepareContext');
 
 // 拒绝 / 空批次 / 已取消：原样放行
 assert.deepEqual(await listener(payload, async () => ({ kind: 'reject' })), { kind: 'reject' });
