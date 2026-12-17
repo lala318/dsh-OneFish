@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inspectPresetMcp, inspectProfileMcpResidue } from './doctor-mcp-checks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(__dirname, '..');
@@ -125,15 +126,22 @@ if (!profile) {
 
   let patchText = '';
   try { patchText = fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8'); } catch {}
-  const mcpOk = patchText.includes('mcp-onefish-core');
-  check('mcp', 'MCP 注册', mcpOk ? 'pass' : 'fail',
-    mcpOk ? 'cordis.patch.yml 里有 mcp-onefish-core' : 'cordis.patch.yml 里没有 mcp-onefish-core',
-    mcpOk ? '' : '跑 npm run setup 补写 MCP 段');
+  // 旧版 setup 会把三条 MCP 写到这里的顶层；现在 MCP 只挂 onefish-core preset。
+  // 残留可能造成重复连接/工具冲突，按提醒报告，并提示跑 setup 清理。
+  const residue = inspectProfileMcpResidue(patchText);
+  check('mcp-profile-residue', 'MCP 旧残留（profile 顶层）', residue.status, residue.detail, residue.hint);
 }
 
 const presetFile = path.join(PACKAGE_ROOT, 'presets', 'onefish-core.patch.yml');
-check('preset', 'agent preset', fs.existsSync(presetFile) ? 'pass' : 'fail', presetFile,
-  fs.existsSync(presetFile) ? '' : '包里缺 preset，重新拉一份仓库');
+const presetExists = fs.existsSync(presetFile);
+check('preset', 'agent preset', presetExists ? 'pass' : 'fail', presetFile,
+  presetExists ? '' : '包里缺 preset，重新拉一份仓库');
+let presetText = '';
+if (presetExists) {
+  try { presetText = fs.readFileSync(presetFile, 'utf8'); } catch {}
+}
+const presetMcp = inspectPresetMcp(presetText);
+check('mcp', 'MCP 注册（onefish-core preset）', presetMcp.status, presetMcp.detail, presetMcp.hint);
 
 // ── 输出 ─────────────────────────────────────────────────────────
 const mark = { pass: '✔', warn: '!', fail: '✘' };
