@@ -348,7 +348,7 @@ ONEFISH_COMPONENT_CONFIG_FILE
 组件需要模型操作频道时（尤其 QQ）：
 
 - 自己的 MCP server 放在组件包内；
-- MCP server 配置由组件安装流程写入profile的MCP client条目；这不意味着组件包作为独立 `dsh.profile.bundles` 注册；
+- MCP server 配置挂在 `package/onefish-core/presets/onefish-core.patch.yml` 的 `onefish-core` preset（不是 profile 顶层）；组件安装流程只清理旧的 profile MCP 残留；这不意味着组件包作为独立 `dsh.profile.bundles` 注册；
 - 不要把 QQ 工具注册进 Core；
 - 工具必须是组件命名空间（例如 `qq_*`），不要和 Core 的 `memory_*` 混在一起；
 - 工具参数里的 token 不要写进日志。

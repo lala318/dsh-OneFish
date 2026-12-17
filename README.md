@@ -11,6 +11,7 @@ OneFish/
 │     │  ├─ client.js      # 设置页
 │     │  ├─ mcp-core.mjs   # MCP server
 │     │  ├─ work-sessions.js # 工作会话编排（work_* 工具）
+│     │  ├─ memory-tool-guard.js # 记忆整理分身工具面隔离
 │     │  └─ core/
 │     │     ├─ domain/     # 纯规则：日切 / 摘要 / 配置归一化
 │     │     ├─ application/# 用例：人格 / 记忆 / 日会话 / 开机包
@@ -58,7 +59,9 @@ npm run setup
 
 - 人格：`~/.dsh/onefish-data/characters/<角色>/persona.md`
 - 记忆：`~/.dsh/onefish-data/characters/<角色>/memory/entries.jsonl`
-- 日会话索引：`~/.dsh/onefish-data/state/session-index.json`（只存 day → sessionId）
+- 留言板：`~/.dsh/onefish-data/characters/<角色>/board.txt`（整块文本；不是记忆/待办/提醒）
+- 日会话索引：`~/.dsh/onefish-data/state/session-index.json`（不含消息正文）
+- 日终记忆整理输入/小结：`~/.dsh/onefish-data/state/memory-runs/<day>.input.jsonl` / `<day>.md`
 - 全量档案：`~/.dsh/onefish-data/archive/days/*.jsonl`
 - 日摘要：`~/.dsh/onefish-data/archive/digests/*.md`
 - 组件状态与凭据：`~/.dsh/onefish-data/components/<组件>/`
@@ -68,13 +71,14 @@ npm run setup
 - **消息历史、上下文、会话 UI 归 DSH**；
 - Core 只负责：每天新建日会话、封存旧日会话、把旧会话整理进全量档案；
 - 日会话默认放在 DSH 工作区 `onefish`（路径 `~/.dsh/OneFish`）；
-- 创建日会话后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 注入：core 全量记忆、人格卡、active 记忆、昨日摘要/近期档案、DSH 使用说明；
+- 创建日会话后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 注入：留言板（若有）、core 全量记忆、人格卡、active 记忆、昨日摘要、近期工作、近期档案、DSH 使用说明；
 - 开机包作为 user 消息前置注入（`source.kind=onefish-boot`），不额外产生 turn；设置页可预览；
 - 每轮 user turn 自动注入 `【当前时间】`，DSH 原生窗口直聊也保留时间；
 - 每轮用户消息还会自动召回 2~3 条相关旧记忆（【记忆召回】），首轮/短消息/空闲 prompt 跳过；
 - 空闲钟：按空闲时长与随机冷却触发主动 prompt（默认关闭，可在 `core/config.json` 开启）；
 - 工作会话：OneFish 自己不写文件、不跑命令；需要执行时用 `work_start` 交给 `onefish-work` 会话，完成后自动通知，细节用 `work_read` 查、`work_stop` 停止；
-- 记忆：遗忘曲线衰减、bge-small-zh-v1.5 语义向量、日终模型 ops 提炼（核心/主动/知识分层），模型自动管理，人工只删除/手动添加；
+- 记忆：遗忘曲线衰减、bge-small-zh-v1.5 语义向量；日终先做对话分域，再由 `onefish-memory` 分身会话整理记忆（核心/主动/知识分层），输入/小结写在 `state/memory-runs/<day>.*`；模型自动管理，人工只删除/手动添加；
+- 留言板：当前角色的一段纯文本草稿（上限 400 字），开机包最前面显示；不是记忆/待办/提醒，不进检索和日终整理；
 - 逻辑日默认 **04:00**；
 - “回收”是归档/隐藏，不删除历史。
 

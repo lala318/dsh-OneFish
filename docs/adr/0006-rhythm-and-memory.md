@@ -1,6 +1,7 @@
 # ADR-0006: 对话节奏与记忆维护
 
-- 状态：Accepted（时间戳注入通道见 ADR-0009）- 日期：2026-11-15
+- 状态：Accepted（时间戳注入通道见 ADR-0009；夜间模型整理改为 agent 会话，见 2026-12-17 补充）
+- 日期：2026-11-15
 - 相关：ADR-0004、ADR-0005
 
 ## 背景
@@ -79,3 +80,7 @@
 - `memory_search` 可返回 vector/hybrid 结果；
 - `memory_maintain` 产生 vector index / retention；
 - 空闲钟默认 disabled，开启后 status/check 可用。
+
+## 2026-12-17 补充：夜间模型整理改为记忆整理分身
+
+§5 中的「独立 DSH 会话输出 JSON ops → `memory-consolidate` 校验落库」已不再是日终路径：2026-12-16 起改为新建 `onefish-memory` preset 的 `memory-organize-<day>` 会话，分身通过 8 个记忆工具自主读当天日常原文、查旧记忆、增删改；等整个 turn 到 `turn/end`、成功写 `state/memory-runs/<day>.md` 后才记 `memoryConsolidatedAt`，失败/超时整天 pending。`memory.consolidate` / `memory-consolidate` 仅保留手动 MCP 入口。2026-12-17 真实日终验证通过。

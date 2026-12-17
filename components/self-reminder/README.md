@@ -27,7 +27,7 @@ OneFish Core 内部的单次定时记事子组件，与 `components/bili` 同级
 cd $env:USERPROFILE\.dsh\OneFish\package\onefish-core
 npm run setup -- desktop
 
-# 安装组件依赖；只把MCP工具入口加入profile
+# 安装组件依赖；MCP 工具入口已随 onefish-core preset 提供
 cd $env:USERPROFILE\.dsh\OneFish\components\self-reminder
 npm install
 npm test
@@ -36,7 +36,7 @@ npm run setup -- desktop
 # 完全退出 DSH，再启动；工具应出现 mcp__onefish-self-reminder__self_reminder_*
 ```
 
-Core 会直接调用 `createSelfReminderComponent()` 并将组件注册在内部 registry。安装脚本不添加组件包 dependency/bundle，只清理旧的独立bundle条目，并加入 stdio MCP server；Core 与 MCP server 共用 `ONEFISH_CORE_HOME` 下的持久状态。
+Core 会直接调用 `createSelfReminderComponent()` 并将组件注册在内部 registry。安装脚本不添加组件包 dependency/bundle，只清理旧的独立bundle条目和 profile 里的旧 MCP 残留；`mcp-onefish-self-reminder` 条目挂在 `package/onefish-core/presets/onefish-core.patch.yml` 的 `onefish-core` preset 里。Core 与 MCP server 共用 `ONEFISH_CORE_HOME` 下的持久状态。
 
 ## 状态
 

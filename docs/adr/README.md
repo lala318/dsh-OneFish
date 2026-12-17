@@ -13,9 +13,11 @@
 | [0007](0007-memory-recall.md) | 每轮记忆召回 | Accepted |
 | [0008](0008-work-sessions.md) | OneFish 只对话，执行交给工作会话 | Accepted |
 | [0009](0009-context-injection.md) | 上下文注入走 agent/pre-step，不用 developer/message | Accepted |
+| [0010](0010-work-log-and-split-summary.md) | 工作记录独立落盘，日终摘要拆成「日常 / 工作」两段 | Accepted |
 
 约定：
 
 - ADR 只记录**已经确定**的架构决策，不写实现细节清单；
 - 实现细节放各自的设计文档或代码注释；
 - 决策改变时新增 ADR，不直接改写旧 ADR 的结论。
+- 2026-12-17：ADR-0003、0004、0006、0008、0010 文末有补充说明，原决策正文不改写。

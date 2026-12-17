@@ -6,11 +6,11 @@
 
 - 顶层 DSH 插件宿主：`onefish-core`（OneFish profile 中唯一的顶层 bundle）
 - 内部子组件：Core 从 `components/*/lib/index.js` 装载B站与自用定时记事，并注册到 Core component registry；它们不是独立DSH bundle
-- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / idle_* / persona_get / session_get）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集（含 `memory_day_read`）
-- B站与定时记事的 MCP server 仍可单独注册为工具入口；这不等于组件包进入profile bundles
+- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / board_read / board_write / idle_* / persona_get / session_get）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集 8 个（含 `memory_day_read`）
+- B站与定时记事的 MCP 客户端也挂在 `onefish-core` preset 里；这不等于组件包进入 profile bundles
 - agent preset：`onefish-core`（对话/记忆/频道/编排）、`onefish-work`（执行：读写文件、命令、后台任务、完整 web）与 `onefish-memory`（日终记忆整理分身；新 preset 需重启/重载 DSH 才认）
 - 工作会话工具：`session_list`、`work_start`、`work_send`、`work_status`、`work_read`、`work_stop`（只对 `onefish-core` preset 可见）
-- 记忆整理分身工具面兜底：宿主侧 `lib/memory-tool-guard.js` 在会话创建 / 工具变更时用 `tools.restrict` 只保留 8 个 `mcp__onefish-memory__*` 工具（摘掉 DSH 自动注入的通用 MCP 资源工具）；只处理 `onefish-memory`，不影响 core/worker
+- 记忆整理分身工具面兜底：宿主侧 `lib/memory-tool-guard.js` 用 `tools.definitions(agent)` 读取当前 agent 作用域可见的工具（不传 scope 只看全局层，看不到 preset 继承工具），再用 `tools.restrict` 只保留 8 个 `mcp__onefish-memory__*`；只处理 `onefish-memory`，不影响 core/worker。2026-12-17 实测摘 33 个、会话只剩 8 个工具
 
 ## 暂不参与的组件
 
@@ -40,7 +40,7 @@ npm run setup -- desktop
 # 完全退出 DSH 再打开
 ```
 
-需要B站/定时记事工具时，再分别在对应 `components/<id>` 目录安装依赖并运行组件的 `setup`；组件安装器只注册MCP入口，不会把组件包加进顶层bundles。然后在 DSH 对话窗口选择 `OneFish Core` preset，或直接开始对话。
+需要B站/定时记事工具时，再分别在对应 `components/<id>` 目录安装依赖并运行组件的 `setup`；组件安装器不再把 MCP 写进 profile，只处理自己的组件配置或旧残留清理；`mcp-onefish-bili` / `mcp-onefish-self-reminder` 已随 `onefish-core` preset 提供，不会把组件包加进顶层bundles。然后在 DSH 对话窗口选择 `OneFish Core` preset，或直接开始对话。
 
 > Core 业务代码仍在 `lib/core/`，但 OneFish DSH host 会按内部组件清单导入同一仓库中的 `components/*` 工厂；Core MCP 依赖装在本包 `node_modules/`。
 
@@ -51,7 +51,9 @@ npm run doctor          # 只读检查，不动数据
 npm run doctor -- --init   # 顺手补人格卡和 config.json
 ```
 
-查的是：Node 版本、数据目录可写、配置文件、人格卡、记忆条数、**向量模型（真的去加载一次，不是看懒加载状态）**、档案天数，以及新装最容易漏的——插件有没有注册进 profile（`package.json` 的 dependency/bundles、`node_modules` 链接、`cordis.patch.yml` 里的 `mcp-onefish-core`）。每项给 `✔ / ! / ✘` 和一句下一步；有 `✘` 时退出码为 1。
+查的是：Node 版本、数据目录可写、配置文件、人格卡、记忆条数、**向量模型（真的去加载一次，不是看懒加载状态）**、档案天数，以及新装最容易漏的——插件有没有注册进 profile（`package.json` 的 dependency/bundles、`node_modules` 链接、preset 文件）和 `onefish-core` preset 里是否挂了三条 MCP（`onefish-core` / `onefish-bili` / `onefish-self-reminder`）。profile 顶层若还残留旧的 `mcp-onefish-*` 条目，会单独给提醒。每项给 `✔ / ! / ✘` 和一句下一步；有 `✘` 时退出码为 1。
+
+> 2026-12-17 本机实测：**通过 12 · 提醒 0 · 异常 0**。
 
 设置页「自检」页签查的是同一批东西（不含 profile 注册），适合已经打开 DSH 的时候看。
 
@@ -59,7 +61,7 @@ npm run doctor -- --init   # 顺手补人格卡和 config.json
 
 | 现象 | 多半是 | 怎么办 |
 | --- | --- | --- |
-| 设置里根本没出现 OneFish | 插件没注册进 profile | `npm run doctor` 看 profile / link / mcp 三项，跑 `npm run setup`，然后**完全退出 DSH** 再开 |
+| 设置里根本没出现 OneFish | 插件没注册进 profile | `npm run doctor` 看 profile / link / preset / MCP 四项，跑 `npm run setup`，然后**完全退出 DSH** 再开 |
 | 页签空白或报「没加载成功」 | 客户端 bundle 还是旧的 | 重启 DSH（刷新页面不够） |
 | 会话页一直「还没有日会话」 | 没拿到 DSH sessionController | 确认插件在 DSH 里加载；`npm run doctor` 里看宿主 |
 | 召回不命中 | 向量模型没装，退化成词面匹配 | 能跑，但弱；要装模型就配 `embedding.runtimeDir/modelDir` |
@@ -114,6 +116,7 @@ POST /dsh-onefish-core/api/characters/switch  # { id } 只改当前角色
 - 需要指定别处：设置 `ONEFISH_CORE_HOME`。
 - 人格：默认内置中性人格；在设置页保存后会写到 `~/.dsh/onefish-data/persona.md`；角色人格在 `~/.dsh/onefish-data/characters/<角色>/persona.md`。不自动继承旧 `roles/` 或旧角色包。
 - 记忆：`~/.dsh/onefish-data/characters/<角色>/memory/entries.jsonl`（首次写入时创建）。
+- 留言板：当前角色 `characters/<角色>/board.txt`（无当前角色时数据根 `board.txt`），整块 UTF-8 文本，写入上限 400 字；不是记忆/待办/提醒，不进检索和日终整理。
 - 记忆向量索引：`~/.dsh/onefish-data/characters/<角色>/memory/vectors/index.jsonl`（默认 bge-small-zh-v1.5 ONNX；模型不可用时自动回退本地 hash）。
 - 记忆整理：日终写 `state/memory-runs/<day>.input.jsonl`（只含日常原文）给 `onefish-memory` 分身读，结束时的小结存 `state/memory-runs/<day>.md`；旧的 JSON ops 通道保留但不再接日终路径。
 - 空闲钟状态：`~/.dsh/onefish-data/state/idle-clock.json`。
@@ -162,8 +165,9 @@ MCP：`idle_status`、`idle_preview`。
 - **遗忘曲线**：按重要度、使用次数、层级计算 stability / retention；low-retention active 记忆在主动注入时被跳过。
 - **语义向量**：默认加载 `~/.dsh/cache/onefish/runtime/onnx-embed/model` 的 bge-small-zh-v1.5；`memory_search` 做 lexical + cosine 混合检索。模型/onnxruntime 不可用时自动回退本地 hash，并写入索引 model 标记。
 - **夜间模型整理（2026-12-16 起）**：日终 consolidation 后，Core 开一个 `onefish-memory` preset 的独立 DSH 会话，让「记忆整理分身」用 `memory_day_read` 读当天日常原文、用 `memory_search` / `memory_list` 查旧记忆，自己 `memory_add` / `memory_update` / `memory_supersede` / `memory_delete`。分身只能软删 active / knowledge（core 需主人批准）、每天最多 5 条；旧 JSON ops 通道仅保留手动入口。
+- **对话分域与真实日终（2026-12-17）**：分域失败时单块最多重试 3 次——只漏条时只补问遗漏 id，结构错误带原因重问整块，3 次仍失败才当天 `pending`；重试/终止日志写 `plugin.log`。2026-12-16 真实日终在 DSH 重启后自动重试成功：177 条→日常 144 / 工作 33，3 块；`memory-organize-2026-12-16` 会话创建，`session-index` 为 `consolidated` / `attempts=3`。
 - **矛盾/过期**：`supersede` 用新事实替代旧事实；旧条目保留在 `meta`/`superseded`，不再进入默认检索和注入。
-- 手动/调试入口：`memory_maintain`、`memory_consolidation_prompt`、`memory_consolidate_apply`、`memory_supersede` MCP（前两个 JSON 通道不接日终）。
+- 手动/调试入口：`memory_maintain`、`memory_consolidation_prompt`、`memory_consolidate_apply`、`memory_supersede` MCP；其中 `memory_consolidation_prompt` / `memory_consolidate_apply` 这组旧 JSON ops 通道仅保留手动入口，不接日终。
 
 embedding 配置：
 
@@ -221,7 +225,7 @@ DSH 拥有消息历史、上下文和会话 UI；Core 只管理日会话：
 - 逻辑日默认 **04:00**（可在 `core/config.json` 改 `rolloverHour`）；
 - 日会话放在专用 DSH workspace：默认标题 `onefish`，路径 `~/.dsh/OneFish`；
 - 当天首次需要会话时创建 `onefish-core` preset 的 DSH session；
-- 创建后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 作为 user 消息前置注入（不额外产生 turn）：core 全量记忆、人格卡、active 记忆、昨日摘要/近期档案、DSH 使用说明；
+- 创建后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 作为 user 消息前置注入（不额外产生 turn）：留言板（若有）、core 全量记忆、人格卡、active 记忆、昨日摘要、近期工作、近期档案、DSH 使用说明；
 - 设置页可预览开机包；接口 `GET /dsh-onefish-core/api/session/bootpack`；
 - 换日后封存旧会话，并异步整理进全量档案；
 - 整理顺序：写档案 → 分域 → 记忆维护 → 记忆整理（`onefish-memory` 分身，只吃日常）→ 双段摘要 → 工作结论 → `worklog:<day>`；每步单独记账，全部成功才标记 `consolidated`；

@@ -1,6 +1,6 @@
 # ADR-0010：工作记录独立落盘，日终摘要拆成「日常 / 工作」两段
 
-- 状态：Accepted
+- 状态：Accepted（2026-12-17 实现状态补充见文末）
 - 日期：2026-12-06
 - 相关：ADR-0003、ADR-0004、ADR-0007、ADR-0008、ADR-0009
 
@@ -389,3 +389,10 @@ work_log_note(
 | `c792303` | 日终结论提炼（第 3 次调用，§4.1 / §3.5） |
 
 未验证 / 遗留：真实日终的 3 次模型调用、`worklog:<day>` 结论条目与次日开机包整段仍待真机验证（首条记录写入已验证）；分域与结论质量仍需人工抽检（见上文「负面 / 风险」）。
+
+## 2026-12-17 补充：日终记忆整理改走分身，真实日终已验证
+
+- 原「记忆整理器」位置现由 `onefish-memory` preset 的 `memory-organize-<day>` 会话承担：`consolidateDay` 分类后先写 `state/memory-runs/<day>.input.jsonl`，等整个 turn 到 `turn/end`，成功写 `<day>.md` 才记 `memoryConsolidatedAt`；旧 `memory.consolidate` JSON ops 通道只留手动入口。`memoryOrganizer` 是 `{ organize }` 适配器对象，`consolidateDay` 按 `await memoryOrganizer.organize({...})` 调用（2026-12-17 修复；真实 `createDshMemoryOrganizer` 直连 core 的回归测试断言不再出现 `memoryOrganizer is not a function`）。
+- 分类增加有限重试：单块最多 3 次；只漏条补问漏条，结构错误带原因重问整块；3 次仍失败才 pending；日志落 `plugin.log`，重复的 `对话分域：` 前缀已修。
+- 2026-12-17 真实日终（DSH 重启后自动重试）完成 2026-12-16：177 条→日常 144 / 工作 33，3 块；`memory-organize-2026-12-16` 会话创建；`state/memory-runs/2026-12-16.md` 生成；`session-index` `consolidated`、`attempts=3`、`lastError` 空。guard 按 agent scope 摘 33 个非白名单工具，整理会话 `request/header` 只剩 8 个。原「未验证/遗留」中的真实日终与次日开机包整段已验证；跨角色历史查询仍只有 `work_log`，分域与结论质量仍需抽检。全量 `npm test` 41 个文件通过（原实现状态里的 36 个为 2026-12-06 当时快照）。
+- 当前主线 `main`；本轮提交 `104828b`（37 files changed, +2610/−87；ahead `origin/main` 1，未 push）。早期 `self-reminders` 分支相关 commit 保留为历史。

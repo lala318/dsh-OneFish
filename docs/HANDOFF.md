@@ -1,4 +1,4 @@
-# OneFish 交接说明（2026-12-16）
+# OneFish 交接说明（2026-12-17）
 
 > 给下一个接手的人或模型：先读这一页，再动代码。所有结论都在这台机器上验证过。
 
@@ -7,7 +7,7 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | `<USERPROFILE>\.dsh\OneFish` |
-| 分支 | `self-reminders`（工作区干净；HEAD 以 `git log -1` 为准） |
+| 分支 | `main`（HEAD 以 `git log -1` 为准；提交 `104828b` 时 ahead `origin/main` 1、未 push、工作区干净） |
 | 数据根 | `<USERPROFILE>\.dsh\onefish-data` |
 | 插件日志 | `~/.dsh/onefish-data/logs/plugin.log` |
 | DSH 会话 | `<USERPROFILE>\.dsh\sessions` |
@@ -38,17 +38,17 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 ## 2. 当前状态（已验证）
 
-- `npm run doctor`：**11 通过 / 0 异常**。
-- `npm test`：**41 个文件全绿**（2026-12-16 本机实测；含 `memory-organizer` / `memory-organizer-mcp` / `memory-tool-guard` / `day-worklog-memory` / `boot-work-line` / `work-conclusions`）。
-- 记忆/档案：以 `npm run doctor` 输出为准。2026-12-04 16:00 前后快照：记忆共 627 条（core 11 / active 544 / knowledge 61，另有非 active 的 live 条目）、档案 21 天。
-- 会话索引：active day `2026-12-04`，21 条 recent 全部 `consolidated`。
+- `npm run doctor`：2026-12-17 实测**通过 12 / 提醒 0 / 异常 0**。MCP 项核对 `onefish-core` preset 里的三条 `dsh-mcp-client`（`onefish-core` / `onefish-bili` / `onefish-self-reminder`）；profile 顶层旧 `mcp-onefish-*` 残留会单独提醒。
+- `npm test`：**41 个文件全绿**（2026-12-17 本机实测；含 `memory-organizer` / `memory-organizer-mcp` / `memory-tool-guard` / `day-worklog-memory` / `boot-work-line` / `work-conclusions`）。
+- 记忆/档案：以 `npm run doctor` 输出为准。2026-12-17 快照：记忆共 734 条（core 16 / active 623 / knowledge 79）、档案 34 天。
+- 会话索引：active day `2026-12-17`，34 条 recent 全部 `consolidated`（2026-12-16 为 `attempts=3`，见下）。
 - 日摘要：`2026-11-30` ~ `2026-12-03` 有；`11-28`、`11-29` 没有（见 §4.2）。
-- 日终分域与工作记录（2026-12-06，单测覆盖）：日终先按条分「日常/工作」，整理器只吃日常集合，摘要一次调用产出两段并先写工作摘要；工作摘要再过一次结论提炼，写成 `worklog:<day>` 一条 active 记忆（3–5 条结论、≤400 字，失败降级规则压缩）；开机包在【昨天】后加一段 `【近期工作】`（最近 7 天、≤250 字）。**2026-12-16 起「记忆整理」一步改成 `onefish-memory` 分身会话，只吃 `state/memory-runs/<day>.input.jsonl` 里的日常原文**（见下）。详见 ADR-0010 与 §4.5。**本轮只重跑了 `npm test`**；真实日终未验证。
+- 日终分域与工作记录（2026-12-06，单测覆盖）：日终先按条分「日常/工作」，整理器只吃日常集合，摘要一次调用产出两段并先写工作摘要；工作摘要再过一次结论提炼，写成 `worklog:<day>` 一条 active 记忆（3–5 条结论、≤400 字，失败降级规则压缩）；开机包在【昨天】后加一段 `【近期工作】`（最近 7 天、≤250 字）。**2026-12-16 起「记忆整理」一步改成 `onefish-memory` 分身会话，只吃 `state/memory-runs/<day>.input.jsonl` 里的日常原文**（见下）。详见 ADR-0010 与 §4.5。**2026-12-17 已用真实日终验证**：2026-12-16 在 DSH 重启后自动重试成功，详情见下节与 §4.5。
 - 上下文注入：**已线上验证**。12-04 日会话日志实测 `{"onefish-boot":1,"onefish-time":20,"onefish-recall":17,"onefish-work":8}`（计数随会话继续增长，以 §6 的 zstd 脚本实测为准）。
 - 工作会话：**已实际派工**——`Work · 派工链路验证（只读）` 完成并通知；registry 在 `state/work-sessions.json`。`config.json` 没有显式 `work` 段，跑默认值（enabled / maxActive=2 / waitMaxMs=90000 / notifyOwner=true）。
 - 线上组件：`bili`、`self-reminder` 作为**子组件**装载成功。
-- preset：`onefish-core`（对话/编排）、`onefish-work`（执行）、`onefish-memory`（日终记忆整理分身；**新增，需重启/重载 DSH 才认**）都已注册在 `presets/onefish-core.patch.yml`。
-- MCP 条目：`onefish-core`、`onefish-bili`、`onefish-self-reminder`（自定义 web-search MCP 已删除）。
+- preset：`onefish-core`（对话/编排）、`onefish-work`（执行）、`onefish-memory`（日终记忆整理分身）都已注册在 `presets/onefish-core.patch.yml`；`onefish-memory` 已于 2026-12-17 实机创建 `memory-organize-2026-12-16` 会话验证（新 preset 仍需 DSH 重启/重载后才会被新会话认到）。
+- MCP 条目（挂在 `onefish-core` preset 的 `plugins` 里，profile 顶层已无 MCP 段）：`onefish-core`、`onefish-bili`、`onefish-self-reminder`（自定义 web-search MCP 已删除）；worker 与 memory preset 都不挂这三条。
 - QQ：组件 bundle `disabled: true`，MCP 已移除，状态文件仅留档。
 
 ### 留言板（2026-12-16）
@@ -63,16 +63,24 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 - 定位：日终「记忆整理」从「一次性 JSON 补全 + 校验」改成 agent 式：新建 `onefish-memory` preset 会话，让带人格卡的「记忆整理分身」自己读当天原文、查旧记忆、增删改，最后交小结。**旧 `memory.consolidate` / `memory-consolidate` 代码保留，但不再接日终路径**（只留在手动 MCP 与 `memory.test`）。
 - preset：`preset-onefish-memory`（id `onefish-memory`，order 22）写在 `package/onefish-core/presets/onefish-core.patch.yml`；只装 `persona` 与 `mcp-onefish-memory` 两行。persona 写明「记忆整理分身、先 persona_get、不是陪聊、只交小结」与边界。
-- MCP profile：`lib/mcp-core.mjs` 读 `ONEFISH_MCP_PROFILE`；`memory` 时只注册 8 个工具（`persona_get`、`memory_day_read`、`memory_search`、`memory_list`、`memory_add`、`memory_update`、`memory_supersede`、`memory_delete`），serverName 用 `onefish-memory`，工具全名是 `mcp__onefish-memory__<raw>`。不设 env 的 core profile 仍是原工具面（不新增 `memory_day_read`）。DSH 的 `dsh-mcp-resources` 会给挂 MCP 的 preset 自动注入通用资源工具（`list_mcp_resources` 等）；宿主侧 `lib/memory-tool-guard.js` 在 `agent/created` / `tools/change` / 插件加载回填时按白名单用 `agent.ctx.tools.restrict` 摘掉所有非白名单工具（含这三个），只处理 `onefish-memory`，`onefish-core` / `onefish-work` / `standard` 原样不动；有重入 guard 与失败回滚。真机重载后的实际工具面仍待验证。
+- MCP profile：`lib/mcp-core.mjs` 读 `ONEFISH_MCP_PROFILE`；`memory` 时只注册 8 个工具（`persona_get`、`memory_day_read`、`memory_search`、`memory_list`、`memory_add`、`memory_update`、`memory_supersede`、`memory_delete`），serverName 用 `onefish-memory`，工具全名是 `mcp__onefish-memory__<raw>`。不设 env 的 core profile 仍是原工具面（不新增 `memory_day_read`）。DSH 的 `dsh-mcp-resources` 会给挂 MCP 的 preset 自动注入通用资源工具（`list_mcp_resources` 等）；宿主侧 `lib/memory-tool-guard.js` 在 `agent/created` / `tools/change` / 插件加载回填时，用 `tools.definitions(agent)` 读发起调用的 agent 作用域里的可见工具（DSH 的 `definitions(scope)` 不传 scope 只返回全局层，看不到 preset 继承的工具），再按白名单用 `agent.ctx.tools.restrict` 摘掉所有非白名单工具，只处理 `onefish-memory`，`onefish-core` / `onefish-work` / `standard` 原样不动；有重入 guard 与失败回滚。2026-12-17 实测：guard 本次摘 33 个、累计 33 个，`memory-organize-2026-12-16` 会话的 `request/header` 只剩 8 个白名单工具。
 - 读取素材：`consolidateDay` 分类后把日常集合写成 `state/memory-runs/<day>.input.jsonl`（只含日常，排除 onefish-* 注入消息）；`memory_day_read` 只读这个文件，`day` 必填，`offset`/`limit` 分页（默认 10、最大 50，返回 `total / offset / limit / nextOffset / records[{seq,role,text}]`）。**不回退读 archive**——没准备输入文件就报错，避免把工作串带进记忆。
 - 日终编排（`session.consolidateDay` + `core/adapters/dsh/memory-organizer.js`）：维护之后、双段摘要之前，用 DSH 创建 `preset=onefish-memory` 的会话（标题 `memory-organize-<day>`），发 `buildMemoryOrganizerPrompt({day})`；**等整个 turn 到 `turn/end`** 才取最后一条助手正文，不拿中间过渡话；成功写 `state/memory-runs/<day>.md` 后才记 `memoryConsolidatedAt`；失败/超时（15 分钟）进 `failures`、整天 `pending`；无论成败都按 completion 的做法归档/关闭会话，不留活会话。无日常素材时不建会话、直接记完成。inflight 守卫沿用。
 - 删除硬权限：`memory_delete` 在 memory profile 里走 `memory.removeByConsolidator()`：只能软删 active / knowledge；目标是 core 直接拒绝（原文 `core 删除需主人批准，请让主人/主会话决定`）；按逻辑日 04:00 换日每天最多 5 条；删除条目 `by=consolidator` 且带 `meta.memoryOrganizer` 标记，用于审计与计数；主会话/owner 的 `remove()` 不改语义、不占额度。add/update/supersede 不设硬上限，只在提示词里软要求（core 0–2 条、确实需要 3 条也可以）。
 - 测试：`test/memory-organizer.test.mjs`（提示词、输入过滤/分页、删除硬规则、假 sessionController 的成功/失败/超时/无日常/顺序）、`test/memory-organizer-mcp.test.mjs`（memory profile 工具名单、`memory_day_read`、删除额度、主会话路径）与 `test/memory-tool-guard.test.mjs`（运行时只留白名单 8 个、资源工具被摘、core/work 不受影响、增量补摘、重入/回滚）为新增；`preset-tools` / `mcp` / `work-sessions` / `context-injector` 跟着补断言。分类/摘要/结论仍由 `createDshCompletion`（preset `onefish-core`）提供；整理的 DSH 适配器是独立的 `createDshMemoryOrganizer`。
 
+### 2026-12-17：契约修复、分类重试与真实验收
+
+- **`memoryOrganizer` 契约**：适配器返回 `{ organize }` 对象，`session.consolidateDay` 之前误把它当函数调用，导致记忆整理步报 `memoryOrganizer is not a function`。现改为 `await memoryOrganizer.organize({...})`（`application/session.js`）；回归测试把**真实** `createDshMemoryOrganizer()` 的返回值直接接进 `createCore`（不再用 async 函数假包装），断言不再出现该 TypeError。
+- **对话分域有限重试**：单块最多 3 次。首次只是漏条时保留已通过校验的 id→kind、**只补问漏掉的条目**；结构错误（非法 JSON、重复/未知 id、非法 kind、补分类与已分类冲突）带原因和 id 重问整块；3 次仍不通过才整天 `pending`。重试/终止日志经 `core.log` 落 `plugin.log`；`对话分域：对话分域：` 的重复前缀已修掉。`day-classify.test.mjs` 覆盖 78→77 补问成功、结构错误重问、3 次上限终止和模型调用抛错重试。
+- **工具 guard 作用域**：DSH 的 `tools.definitions(scope)` 省略 scope 只返回全局层，看不到 preset 作用域继承的工具；`lib/memory-tool-guard.js` 改为 `tools.definitions(agent)`（Agent 本身是 ScopeKey）。旧实现 `definitions()` 实际只能看到全局层，`onefish-memory` 的白名单当时并未真正生效。
+- **今日真实验收（2026-12-17 14:17–14:18，DSH 重启后自动重试）**：2026-12-16 共 177 条消息 → 日常 144 / 工作 33，3 块；创建 `memory-organize-2026-12-16` 会话（preset `onefish-memory`，turn 正常结束），其 `request/header` 只有 8 个白名单工具；`plugin.log` 记录 guard 本次摘 33 个、累计 33 个；生成 `state/memory-runs/2026-12-16.md`；`session-index.json` 中 12-16 为 `status=consolidated`、`attempts=3`、`lastError` 为空。重启前 attempts=2 时曾因第 1 块 78→77 漏 id 642 失败，这次是修复后的自动重试。重试后 `worklog:2026-12-16` 仍只有一条（同 id 替换），12-16 的日常/工作摘要文件未被重写。
+
 ## 3. 最近这轮做了什么
 
 | commit | 内容 |
 | --- | --- |
+| `104828b` | `feat(onefish)`：日终记忆整理改走 `onefish-memory` 分身、新增留言板；含 `memoryOrganizer` 契约修复、对话分域有限重试、guard 按 agent scope 取工具清单及回归测试。提交时 37 files changed, +2610/−87；`main` 相对 `origin/main` ahead 1、未 push、工作区干净。 |
 | `a3cf464` | `docs(mcp)`：按 preset 挂 MCP 的可行性查证与风险清单 |
 | `004806d` | `docs(worklog)`：工作记录设计草案（方案 A/B/C、四个待拍板项） |
 | `00c2763` | `fix(work)`：`deliver()` 的 followup payload 补 `id`/`role`（缺字段的 user/message 重载才报 corrupt）；管理权改按 preset 判（`onefish-core` 可管全部 worker），`ownerSessionId` 降为出处；完成通知优先投当前活跃日会话 |
@@ -103,7 +111,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 ### 4.1 P1（已完成 2026-12-04）
 
 - 现状：`isLoopback` 现在是「socket `remoteAddress` + Host 头」双条件（`127.0.0.0/8`、`::1`、`::ffff:127.*`，缺 socket 按非回环），任一不满足即 403。
-- 函数在 `lib/index.js:452`，测试在 `test/config-api.test.mjs`。
+- 函数在 `lib/index.js:466`，测试在 `test/config-api.test.mjs`。
 - 仍需确认 DSH 只听回环。
 
 ### 4.2 P2：摘要回填 `11-28` / `11-29`（可选）
@@ -120,7 +128,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 ### 4.4 P3：其他
 
 - `docs/reviews/*` 里的 `~/.dsh/onefish-core` 是历史评审快照，**不要改**。
-- 子组件清单硬编码在 `lib/index.js:129`：新增组件要同时改清单 + 文档，这是有意的（见 §5）。
+- 子组件清单硬编码在 `lib/index.js:135-138`：新增组件要同时改清单 + 文档，这是有意的（见 §5）。
 - `components/self-reminder` 的 MCP 进程通过 junction 引用 `package/onefish-core`（`npm ls` 里是 Junction），改 Core 后 MCP 进程要重启才生效。
 - `core/adapters/dsh/session-adapter.js` 的 `injectContext()` 已 deprecated（文本型 developer/message 模型看不到）；只在确实需要写工具更新块时使用，或直接删掉。
 
@@ -130,36 +138,37 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **work_read 分页与完整输出（2026-12-04）**：`work_read` 支持 `offset` / `totalChars` / `nextOffset` 分页，单条不再截断到 1200 字，`maxChars` 上限 32000；工作会话结束时把本 turn 全部助手输出落到 `state/work-results/<sessionId>-<turn>.txt`，完成通知里附「完整输出（本 turn）：<路径>」。
 - **设置页**：v1 只有 `config.json` 的 `work` 段（`defaultCwd` / `maxActive` / `waitMaxMs` / `notifyOwner`），没有 UI；需要时加到「会话」页。
 - **逐 agent 隔离（已实现 2026-12-04）**：`work-sessions.js` 的 `register()` 监听 `agent/created`，对 `onefish-work` 用 `agent.ctx.tools.restrict({ deny })` 摘掉 `mcp__onefish-core__` / `mcp__onefish-bili__` / `mcp__onefish-self-reminder__` 前缀工具和 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`；per-agent try/catch，WeakSet 去重；preset 投影优先、`session.header.agentPreset` 兜底。
-- **隔离边界与风险**：restrict 只摘工具、摘不掉提示词——工作会话的系统提示词里仍有一段 MCP 相关段落，但它的真身是 `dsh-mcp-resources` 的服务器名单，不是 server instructions（见 §5 #14）。彻底隔离要按 preset 挂 MCP 客户端（未做，风险与步骤见 `docs/mcp-preset-isolation.md` §7）。原先的两个漏口（重载前已存活的会话不补摘、MCP 重连后的新工具名不在 deny 快照里）已于 2026-12-05 修掉，见下一条。
-- **补漏（已实现 2026-12-05，待重载验证）**：`register()` 订阅 `tools/change`，并对 `ctx.agents.list()` 里命中 `onefish-work` 的存量 agent 回填一次（堵「加载前已存活」）；每次只把**新增**的工具名交给 `restrict`（差集，不重发全名单），MCP 重连后新注册的名字由下一次工具事件补摘（堵「新工具漏出」）；`sweeping` 挡住 `restrict` 自己触发的同步重入，先记账再 `restrict`、抛错时回滚这一批以便下次事件重试；非 `onefish-work` 会话连工具清单都不读。机制、源码行号、方案对比与未确认项见 `docs/work-isolation-gaps.md`。
-- **管理权（2026-12-05，待重载验证）**：`requireMainCaller()` 按 `presetIdOf(exec.agent) === 'onefish-core'` 验身份，不再要求 `ownerSessionId` 相同；`work_status` / `session_list` 无参时列全部 worker；`noticeTarget()` 的回退链是「当前活跃日会话 → 出处会话 → pendingNotice」。测试见 `test/work-sessions.test.mjs` 的管理权段。
-- **模型选择（已实现 2026-12-05，待重载验证）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
+- **隔离边界与风险**：`restrict` 只摘工具、摘不掉提示词。三条 MCP 已于 2026-12-10（commit `53256f4`）迁入 `onefish-core` preset，profile 顶层段已删除；新 worker 不再继承 MCP 工具与 `dsh-mcp-resources` 的服务器名单段。`work-sessions.js` 的 `restrict` 保留作存量会话和旧配置回流兜底，全局视图为空时自然不命中。原先的两个漏口（重载前已存活的会话不补摘、MCP 重连后的新工具名不在 deny 快照里）已于 2026-12-05 修掉，见下一条。
+- **补漏（已实现 2026-12-05；2026-12-08 插件日志已见回填 20 个存量 worker）**：`register()` 订阅 `tools/change`，并对 `ctx.agents.list()` 里命中 `onefish-work` 的存量 agent 回填一次（堵「加载前已存活」）；每次只把**新增**的工具名交给 `restrict`（差集，不重发全名单），MCP 重连后新注册的名字由下一次工具事件补摘（堵「新工具漏出」）；`sweeping` 挡住 `restrict` 自己触发的同步重入，先记账再 `restrict`、抛错时回滚这一批以便下次事件重试；非 `onefish-work` 会话连工具清单都不读。机制、源码行号、方案对比与未确认项见 `docs/work-isolation-gaps.md`。
+- **管理权（2026-12-05）**：`requireMainCaller()` 按 `presetIdOf(exec.agent) === 'onefish-core'` 验身份，不再要求 `ownerSessionId` 相同；`work_status` / `session_list` 无参时列全部 worker；`noticeTarget()` 的回退链是「当前活跃日会话 → 出处会话 → pendingNotice」。插件已重载并实际派工使用 `work_*`；跨会话管理由单测覆盖，未单独做线上验证。测试见 `test/work-sessions.test.mjs` 的管理权段。
+- **模型选择（已实现 2026-12-05；2026-12-17 核对 `state/work-sessions.json` 有 quick 7 / deep 21 条真实 worker 记到不同 model/provider/reasoningEffort）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
 - **工作记录（已实现 2026-12-06，单测覆盖）**：设计见 `docs/adr/0010-work-log-and-split-summary.md`。明细落 `<数据根>/work/log/<day>.jsonl`（append-only；规则在 `lib/core/domain/work-log.js`，读写在 `lib/core/adapters/fs/work-log.js`），日终工作摘要写同目录 `<day>.summary.md`；`work_log` / `work_log_note` 只对 `onefish-core` 可见。
 - **日终顺序（已实现 2026-12-06；2026-12-16 起记忆整理一步改为分身会话）**：分类（`application/classify.js`）→ 记忆维护 → 记忆整理（`onefish-memory` 会话，只吃 `state/memory-runs/<day>.input.jsonl` 的日常原文，等 turn/end 后存 `<day>.md`）→ 双段摘要（一次调用，先写工作摘要后写日常）→ 结论提炼（`application/work-conclusions.js`，completion 通道的第 3 次调用）→ 写 `worklog:<day>` 一条 active 记忆（3–5 条结论、「；」连接、≤400 字；提炼失败/输出不合格降级为工作摘要规则压缩 200 字、不 pending）。条目写失败只让当天 `pending`，下次重跑不重写摘要、只补条目（索引 `workMemoryAt` 记账）。completion 通道仍有工作记录 3 次调用、无记录 2 次，另加一次记忆整理分身会话。
 - **开机包（已实现 2026-12-06）**：【昨天】之后加一段 `【近期工作】`：最近 7 天（含昨天、昨天在最上）有记录的天一天一行 `MM-DD · N 个 worker（done a / failed b / stopped c[，+ manual m]）· 最后：<标题>`；最多 7 行，整段含标题 ≤250 字，超长从最旧的行砍、只剩一行仍超长则截断加「…」；数据只读 `<day>.jsonl`。`N` 按 `sessionId` 归并（同一 worker 多 turn 只算一个，状态/标题取最新 turn），`source=manual` 或无 `sessionId` 的记录单列 `+ manual m`、不进三个桶；无记录不 push。主动记忆块跳过 `meta.worklog === true` 的条目（`activeBlock`），该条目仍进 list / `memory_search` / 每轮召回。
-- **未验证**：真机重载后跑一次真实日终（分类 / 摘要 / 结论 3 次调用与 `worklog:<day>` 条目）与次日开机包整段；跨角色查历史目前只有 `work_log` 工具，没有 UI。
+- **已验证（2026-12-17）**：真实日终在 DSH 重启后自动重试完成（2026-12-16：分类 177 条→日常 144 / 工作 33、`memory-organize-2026-12-16` 会话、`state/memory-runs/2026-12-16.md`、`session-index` `consolidated`/`attempts=3`）。12-17 05:53 的开机包也已整段注入（5535 字，含【留言板】【昨天 2026-12-16】【近期工作】【主动记忆】）。跨角色查历史目前仍只有 `work_log` 工具，没有 UI；分域与结论质量仍需人工抽检。
 
 ## 5. 不要踩的坑
 
 1. **组件是子组件，不是 DSH 插件**：`onefish-core` 是唯一顶层 bundle；组件由 `registerChildComponents` 动态 import 工厂。不要恢复 `ctx.onefishCore` / `apply` / `inject` / `dsh.bundle`。
-2. **摘要状态机**：`consolidated` 只在档案、记忆维护、模型提炼、摘要全部成功后写；失败退回 `pending` + `lastError`。**结论提炼失败/输出不合格只降级，不算失败**（#18）。旧的“已整理但摘要失败”天只补摘要，不重跑模型。
+2. **记忆整理状态机**：`consolidated` 只在档案、对话分域、记忆维护、记忆整理（`onefish-memory` 会话）、双段摘要和 `worklog:<day>` 工作记忆条目都成功后写；任一步失败退回 `pending` + `lastError`。**结论提炼失败/输出不合格只降级，不算失败**（#18）。旧的“已整理但摘要失败”天只补摘要，不重跑模型。
 3. **自动补摘要只回看 3 天**：`runPending` 的 `summaryCutoff`，避免每次启动重跑历史模型调用。
 4. **completion 只取 `text` part**：`assistant/message` 里混着 `reasoning`，取错就会把思考过程写进摘要。
 5. **broker 归属**：靠 `agent/inbox/spliced` 的正文匹配，用户自己在界面发的 turn 不能转发给频道；auto 模式 180s 看门狗；同一 `requestId` 只投递一次。
 6. **DSH 事件契约**：`developer/message` 只用于工具声明更新块，且必须落在 open turn/step；纯文本上下文不要走它（见 #11）。`session/event` 回调里 append 要 `queueMicrotask` 延后。
 7. **回收（retire）不等于丢掉**：归档后后台补 `archiveDay` + `consolidateDay`，仅 `autoConsolidate` 时执行。
-8. **不要动**：`components/qq/`（未跟踪、disabled）、`scripts/`（git 忽略）、profile 的 `cordis.patch.yml`（MCP 条目由 setup 脚本维护）。
+8. **不要动**：`components/qq/`（未跟踪、disabled）、`scripts/`（git 忽略）、profile 的 `cordis.patch.yml`（三条 MCP 已迁入 `onefish-core` preset，setup 脚本只清理旧残留，别再往 profile 顶层写 MCP）。
 9. **工作会话是 Host 模块，不是 component**：`lib/work-sessions.js` 需要 `sessionController` / `agents` / `tools` / `workspaceRegistry`，component 的 scoped handle 拿不到；不要为了“统一组件模型”把它塞进 `components/`。
 10. **work_* 的可见性与管理权都按 preset 判**：可见性靠 `agentPresets.presetForSession(session) === 'onefish-core'`（preset 改动只影响新会话，12-04 起的新日会话已带 `work_*`）。管理权在执行时再验一次身份：凡是 `onefish-core` 调用方都能管理**所有** worker，非 core 一律拒绝——所以「昨天的 worker 今天管不了」不会再出现。`ownerSessionId` 只是**出处**，不决定谁能操作；它同时是完成通知的兜底地址（优先投当前活跃日会话 `core.session.current()`，见 §4.5「管理权」）。
 11. **`developer/message` 不能传文本上下文**：DSH 的 `projectToolUpdates` 只保留工具声明更新，文本型 `developer/message` 在轨迹里可见但不会进入模型请求。开机包/时间戳/召回统一走 `lib/context-injector.js` 的 `agent/pre-step` 注入（ADR-0009）；`session-adapter.injectContext` 已 deprecated。12-04 的会话日志已确认 1 条 boot / 8 条 time / 5 条 recall / 2 条 work 通知，均为 `user/message`（source kind `onefish-*`）。
 12. **`agent.followup()` 必须传完整 `UserMessage`**：`id` + `role: 'user'` + `content` + `source`。缺 `role` 的 `user/message` 在 append 时不报错（`dsh-session` 只在加载/adopt 时校验消息形态），重载会话才报 `stored session … failed validation: message must have role "user"`；profile 里的 `dsh-context` 只会补 `id`、不补 `role`，别依赖。**DSH 的 `followup` README 示例只写 `content/source`，不要照抄**；按 `lib/context-injector.js` 的 `contextMessage()` 造型写，`test/work-sessions.test.mjs` 有 payload 断言。
 13. **`space` 不参与注入过滤**：往记忆里写非 `master` 空间的条目，只要 `tier` 是 `core`/`active`，照样进开机包和每轮召回。要隔离得改读路径，别指望 `space` 字段。
-14. **MCP 尾巴的真身**：worker 系统提示词里的「MCP 相关段落」不是 server instructions（三个 server 都没声明 instructions），而是 `dsh-mcp-resources` 的 `## MCP resource servers` 名单段；把 MCP 行挪进 preset 能根治，但会让 `standard` 失去全部 MCP、preset 挂坏连 core 会话都建不出来，动手前先读 `docs/mcp-preset-isolation.md` §7。
-15. **日终整理器只吃日常集合**：`consolidateDay` 按分类结果（逐条 id / `dailyIds`）过滤 events；2026-12-16 起整理器换成 `onefish-memory` 分身，素材写成 `state/memory-runs/<day>.input.jsonl`（只写日常、过滤 onefish-* 注入），提示词也写死只整理日常。工作对话与 `work/log/<day>.jsonl` 都不进整理器；`memory_day_read` 只读这个输入文件，**没有 archive 回退**。分类失败时整理分身、摘要一起跳过、当天 `pending`；改分域或整理器输入时别把工作集合漏回去（`test/day-worklog-memory.test.mjs` / `test/memory-organizer.test.mjs` 有断言）。
+14. **MCP 迁移已完成**：三条 MCP 已挂在 `onefish-core` preset 的 `plugins` 里（commit `53256f4`），profile 顶层不再有 MCP 段；worker 不再继承，`standard` 也不再获得这三条。`work-sessions.js` 的 `restrict` 保留作存量会话/旧配置回流兜底；别把 MCP 挂回 profile 顶层。preset 挂载失败是终态，改 preset 前仍先看 `docs/mcp-preset-isolation.md` 的风险说明。
+15. **日终整理器只吃日常集合**：`consolidateDay` 按分类结果（逐条 id / `dailyIds`）过滤 events；2026-12-16 起整理器换成 `onefish-memory` 分身，素材写成 `state/memory-runs/<day>.input.jsonl`（只写日常、过滤 onefish-* 注入），提示词也写死只整理日常。工作对话与 `work/log/<day>.jsonl` 都不进整理器；`memory_day_read` 只读这个输入文件，**没有 archive 回退**。分类单块最多尝试 3 次：只漏条只补问缺的、结构错误带原因重问整块，3 次仍失败才让整理分身与摘要一起跳过并 `pending`；日志进 `plugin.log`。改分域或整理器输入时别把工作集合漏回去（`test/day-worklog-memory.test.mjs` / `test/memory-organizer.test.mjs` 有断言）。
 16. **`worklog:<day>` 是系统条目**：日终写入（`domain/worklog-memory.js`），id 固定、同 id 写入即替换；正文优先用结论提炼的 3–5 条结论（「；」连接、≤400 字），提炼失败/不合格才降级成工作摘要规则压缩 200 字。`activeBlock()` 跳过 `meta.worklog === true`，但它仍进 list / `memory_search` / 每轮召回。整理器对 `worklog:` 前缀只读：`validateConsolidateOps` 拒绝、`applyConsolidateOps` 与 `memory.applyConsolidation` 跳过（`worklog-entry-readonly`）。写记忆时别把 `meta` 丢了，否则结论清单会重新挤进【主动记忆】。
 17. **开机包【近期工作】只读 jsonl 明细**：不要改成读 `<day>.summary.md`（会撑掉 250 字和 `bootMaxChars` 预算），也不读 `worklog:` 记忆条目，更不要按 `state/work-sessions.json` 统计（有 60 条裁剪）。段落由 `application/boot-pack.js` 的 `recentWorkSection` 生成：最近 7 天（含昨天，昨天在最上）有记录的天各一行、最多 7 行、整段含标题 ≤250 字，超长从最旧的行砍、只剩一行仍超长才截断加「…」；无记录不 push。**计数按 `sessionId` 归并**：一条记录只是一个 worker 的一个 turn，同一 worker 多轮不能重复计数；`source=manual` / 无 `sessionId` 单列 `+ manual m`，不进 done/failed/stopped。
 18. **结论提炼是 completion 通道的第 3 次调用**：位置在双段摘要写成功之后、写 `worklog:<day>` 条目之前（`application/work-conclusions.js`，`complete` 通道与分类/摘要共用；与记忆整理分身会话是两条线）。输出必须 3–5 条、每条 ≤60 字；解析或调用失败**只降级**成规则压缩，不能进 `failures`、不能让当天 `pending`（`test/work-conclusions.test.mjs` 有断言）。别把它挪到摘要之前或并进摘要调用：摘要失败语义必须保持 `pending`，无工作记录的天不跑这次调用（completion 调用次数：有记录 3 / 无记录 2）。
 19. **记忆整理分身工具面是双保险**：preset YAML 只挂 `persona` + `mcp-onefish-memory`，运行时 `lib/memory-tool-guard.js` 还会按白名单只保留 8 个 `mcp__onefish-memory__*` 工具，摘掉包括 DSH 自动注入的 `list_mcp_resources` 在内的所有非白名单工具。该 guard 只认 `onefish-memory`，不要扩展到 `onefish-core` / `onefish-work`；它和 `work-sessions.js` 的 worker MCP 隔离各自独立记账、各自重入 guard。`memory-tool-guard.test.mjs` 覆盖只留 8 个、core/work/standard 不受影响、增量补摘、重入与回滚。
+20. **读 agent 可见工具必须传 scope**：DSH 的 `tools.definitions(scope)` 省略 scope 只返回全局层，看不到 preset 作用域继承的工具；`memory-tool-guard.js` 必须 `tools.definitions(agent)`（Agent 本身是 ScopeKey），否则白名单实际不生效。`work-sessions.js` 的无参 `definitions()` 是刻意读全局，MCP 迁移后全局视图为空时自然 no-op——两者不要互相照抄。2026-12-17 实测：memory guard 摘 33 个，整理会话只剩 8 个工具。
 
 ## 6. 验证与排查
 
@@ -182,7 +191,7 @@ Get-Content $env:USERPROFILE\.dsh\onefish-data\state\session-index.json -TotalCo
 # 插件日志
 Get-Content $env:USERPROFILE\.dsh\onefish-data\logs\plugin.log -Tail 20
 
-# 记忆整理分身的输入/小结（真实日终后才会有；不要手改输入文件）
+# 记忆整理分身的输入/小结（2026-12-17 已生成 2026-12-16 的真实输入/小结；不要手改输入文件）
 Get-ChildItem $env:USERPROFILE\.dsh\onefish-data\state\memory-runs -Filter *.input.jsonl
 Get-ChildItem $env:USERPROFILE\.dsh\onefish-data\state\memory-runs -Filter *.md
 ```
@@ -193,7 +202,7 @@ Get-ChildItem $env:USERPROFILE\.dsh\onefish-data\state\memory-runs -Filter *.md
 cd <USERPROFILE>\.dsh\OneFish\package\onefish-core
 node test/memory-organizer.test.mjs       # 提示词/输入过滤分页/删除硬规则/假会话编排
 node test/memory-organizer-mcp.test.mjs   # memory profile 工具名单/memory_day_read/删除额度
-node test/memory-tool-guard.test.mjs      # 运行时工具面白名单/资源工具摘除/core+work 不受影响
+node test/memory-tool-guard.test.mjs      # 运行时工具面白名单/按 agent scope 取工具清单/core+work 不受影响
 npm test                                  # 41 个文件
 ```
 
@@ -239,13 +248,13 @@ console.log(counts);
 | 定时记事不发 | `reminders.json` 的 `retryAt` / `leaseUntil`；`pendingDue().claimable` |
 | 记忆维护报错 | `audit/` 下当天文件；`plugin.log` 的“记忆维护” |
 | 工作会话没建起来 / 没通知 | `plugin.log` 的“工作会话”行；`state/work-sessions.json` 的 `status` / `pendingNotice`；`config.work.enabled` 与 profile 里 `preset-onefish-work` 是否 active |
-| 记忆整理分身没跑起来 / 当天 pending | `plugin.log` 的“记忆整理完成/未完成/失败”行；`state/memory-runs/<day>.input.jsonl` 与 `<day>.md`；`state/session-index.json` 的 `memoryConsolidatedAt` / `lastError` / `attempts`；确认已重启/重载 DSH 认到 `onefish-memory` preset |
+| 记忆整理分身没跑起来 / 当天 pending | `plugin.log` 的“对话分域重试/失败”与“记忆整理分身工具面已收紧”行（适配器自身的会话日志走宿主 console，不落 `plugin.log`）；`state/memory-runs/<day>.input.jsonl` 与 `<day>.md`；`state/session-index.json` 的 `memoryConsolidatedAt` / `lastError` / `attempts`；确认已重启/重载 DSH 认到 `onefish-memory` preset |
 | 模型看不到开机包/时间戳/召回 | 用上面的 zstd 脚本确认日志里 `source.kind` 是否为 `onefish-*`；再看 `plugin.log` 的“上下文注入已启用”和失败日志；确认会话 preset 是 `onefish-core` 且是活动日会话 |
 
 ## 7. 加一个新组件的步骤
 
 1. `components/<id>/lib/index.js` 导出 `MANIFEST`（用 `@onefish/component-sdk` 的 `validateManifest`）和 `create<X>Component()`。
-2. 在 `package/onefish-core/lib/index.js:129` 的子组件清单里登记 `{ id, factory, path }`。
-3. 如果需要 MCP 工具，单独写 `lib/mcp.mjs` 并让 `scripts/setup-dsh.mjs` 往 profile 写 MCP 条目——**不要**加 `dsh.bundle`。
+2. 在 `package/onefish-core/lib/index.js:135` 的子组件清单里登记 `{ id, factory, path }`。
+3. 如果需要 MCP 工具，单独写 `lib/mcp.mjs`；MCP 条目挂进 `presets/onefish-core.patch.yml` 的对应 preset（**不要**往 profile 顶层写），并让该组件 setup 脚本只清理旧 MCP 残留——**不要**加 `dsh.bundle`。
 4. `components/<id>/cordis.patch.yml` 只写“这不是独立 bundle”的注释（照抄 bili）。
 5. 测试：组件自己的 `npm test` + Core 的 `npm test`。
