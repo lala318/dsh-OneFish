@@ -205,7 +205,7 @@ export function createCore({
   const components = createComponentRegistry({
     core: { session, persona, memory, bootPack, reminders, config },
     componentStore,
-    version: '0.1.0',
+    version: '0.2.0',
     logger,
     config,
   });
@@ -216,7 +216,7 @@ export function createCore({
     return {
       ok: true,
       name: 'OneFish Core',
-      version: '0.1.0',
+      version: '0.2.0',
       home: paths.home,
       persona: persona.health(),
       memory: memory.health(),

@@ -23,9 +23,9 @@ export const MANIFEST = validateManifest({
   manifestVersion: 1,
   id: 'bili',
   name: 'B站',
-  version: '0.1.0',
+  version: '0.2.0',
   apiVersion: 1,
-  core: '^0.1.0',
+  core: '^0.2.0',
   capabilities: {
     channel: { inbound: true, outbound: 'tool' },
     tools: true,

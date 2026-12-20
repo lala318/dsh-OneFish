@@ -79,9 +79,9 @@ export const MANIFEST = validateManifest({
   manifestVersion: 1,
   id: 'bili',
   name: 'Bilibili',
-  version: '0.1.0',
+  version: '0.2.0',
   apiVersion: 1,
-  core: '^0.1.0',
+  core: '^0.2.0',
   capabilities: {
     channel: { inbound: true, outbound: 'auto' },
     tools: false,
@@ -144,7 +144,7 @@ Core 的内部组件宿主动态导入这个工厂并调用 `core.components.reg
 | `name` | 是 | 展示名 |
 | `version` | 是 | 组件 semver |
 | `apiVersion` | 是 | 固定 `1` |
-| `core` | 是 | Core semver range，例如 `^0.1.0` |
+| `core` | 是 | Core semver range，例如 `^0.2.0` |
 | `capabilities.channel` | 否 | `{ inbound, outbound }` |
 | `capabilities.tools` | 否 | 是否有自己的 MCP 工具 |
 | `capabilities.jobs` | 否 | 是否申请 Core 管理的自用定时记事 API；`true` 时仅获得绑定本组件 ID 的 `scope.reminders` |
@@ -336,7 +336,7 @@ ONEFISH_COMPONENT_CONFIG_FILE
 ## 12. 版本和隔离
 
 - `apiVersion: 1`；
-- `core: '^0.1.0'`；
+- `core: '^0.2.0'`；
 - `manifestVersion: 1`；
 - 组件 id 不能重复；
 - 组件 `start` 抛错只记 health，不影响 Core；

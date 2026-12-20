@@ -40,7 +40,7 @@ function snapshotComponentConfig(config, componentId) {
 export function createComponentRegistry({
   core,
   componentStore,
-  version = '0.1.0',
+  version = '0.2.0',
   logger = () => {},
   submit = null,
   config = {},

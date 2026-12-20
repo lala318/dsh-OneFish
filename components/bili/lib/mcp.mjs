@@ -93,7 +93,7 @@ function clock(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const server = new McpServer({ name: 'onefish-bili', version: '0.1.0' });
+const server = new McpServer({ name: 'onefish-bili', version: '0.2.0' });
 
 server.tool(
   'bili_status',

@@ -1,6 +1,6 @@
 {
   "name": "onefish-component-bili",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "OneFish B站 component: DM / comment inbox inbound bridge plus bili_* MCP tools (watch video, subtitles, comments, DMs).",

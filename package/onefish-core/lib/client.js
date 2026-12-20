@@ -928,7 +928,7 @@ window.__ModuleLoader__.load({
       return h("div", { style: { maxWidth: "1020px", margin: "0 auto", color: "var(--dsw-alias-label-primary)", fontSize: "13px", lineHeight: "20px" } },
         h("div", { style: { display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" } },
           h("h3", { style: { margin: 0, fontSize: "18px" } }, "OneFish"),
-          h("span", { style: { ...C.label, fontSize: "11px" } }, "Core v0.1.0 · 人格 / 记忆 / 日会话"),
+          h("span", { style: { ...C.label, fontSize: "11px" } }, "Core v0.2.0 · 人格 / 记忆 / 日会话"),
           h("span", { style: { flex: 1 } }),
           h("button", { style: C.btn2, onClick: () => void load(), disabled: !!busy }, "刷新全部")),
         h("div", { style: { display: "flex", gap: "2px", margin: "12px 0", borderBottom: "1px solid var(--dsw-alias-border-l2)", flexWrap: "wrap" } },

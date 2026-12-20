@@ -4,9 +4,9 @@ export const MANIFEST = validateManifest({
   manifestVersion: 1,
   id: 'self-reminder',
   name: '自用定时记事',
-  version: '0.1.0',
+  version: '0.2.0',
   apiVersion: 1,
-  core: '^0.1.0',
+  core: '^0.2.0',
   capabilities: {
     tools: true,
     jobs: true,
