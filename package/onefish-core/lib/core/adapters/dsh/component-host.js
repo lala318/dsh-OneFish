@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /**
  * Register OneFish component modules inside the single OneFish Core DSH plugin.
  * Component modules are not Cordis plugins and never enter the profile bundle list.
@@ -9,7 +11,16 @@ export async function registerChildComponents({ core, entries = [], logger = () 
     return { handles: [], loaded: [], failed: entries.map((entry) => ({ id: entry.id, error })) };
   }
 
-  const load = importer || ((entry) => import(entry.url));
+  // Node caches ESM modules by URL. DSH HMR only evicts modules under the profile
+  // and its linked package roots, so components loaded from this repository can
+  // otherwise survive a plugin reload with their old manifest. A fresh query makes
+  // each registration read the current component entry and manifest.
+  const loadGeneration = randomUUID();
+  const load = importer || ((entry) => {
+    const url = new URL(entry.url);
+    url.searchParams.set('onefish-load', loadGeneration);
+    return import(url.href);
+  });
   const handles = [];
   const loaded = [];
   const failed = [];
