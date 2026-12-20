@@ -1,5 +1,7 @@
 # @onefish/component-sdk
 
+当前版本：**v0.2.0**
+
 OneFish Component Contract v1 的契约包。
 
 它只包含：

@@ -1,5 +1,7 @@
 # OneFish
 
+当前版本：**v0.2.0**
+
 dsh-OneFish 插件：由 SurfCore 修改重构而来，目前只还原最小核心。插件功能还不够完善
 
 ```text

@@ -1,5 +1,7 @@
 # onefish-component-self-reminder
 
+当前版本：**v0.2.0**
+
 OneFish Core 内部的单次定时记事子组件，与 `components/bili` 同级。它由 Core 的内部组件清单注册，不是独立 DSH bundle；只管理内部事项，不声明频道能力，也没有 QQ / B站 / 其他外发接口。
 
 ## 设计边界

@@ -1,12 +1,12 @@
 # 工作会话 MCP 隔离：两个漏口的只读调研与方案
 
-调研日期：2026-12-05　分支：`self-reminders`　基线 commit：`0081e04 feat(work): isolate MCP tools and resources from work agents`
+调研日期：2026-12-05　分支：`self-reminders`　基线 commit：`08e7912 feat(work): isolate MCP tools and resources from work agents`
 
 本文只做调研，不改 `package/onefish-core` 任何代码、不改配置、不重载插件、不跑测试。
 
 > **状态（2026-12-05）**：本文的 MCP 部分已被 `docs/mcp-preset-isolation.md` 复核更新。原文「MCP server 的 instructions 会进工作会话提示词」的结论不成立——那段提示词实际是 `dsh-mcp-resources` 的服务器名单段，三个 server 都未声明 instructions。下文相关两处已就地标注更正。
 >
-> **状态更新（2026-12-17）**：本文是 2026-12-05 的调研快照，当前主线为 `main`。三条 MCP 已于 2026-12-10（commit `53256f4`）迁入 `onefish-core` preset，profile 顶层段已删除；worker 不再继承。`work-sessions.js` 的无参 `tools.definitions()` 按全局层摘工具的写法只适用于当时的旧布局，迁移后全局视图为空时自然 no-op。**不要把这段结论照抄到 `onefish-memory` guard**：preset 作用域的工具要用 `tools.definitions(agent)` 才读得到（Agent 即 ScopeKey）；2026-12-17 实测记忆整理 guard 摘 33 个、会话只剩 8 个白名单工具。
+> **状态更新（2026-12-17）**：本文是 2026-12-05 的调研快照，当前主线为 `main`。三条 MCP 已于 2026-12-10（commit `3e8de28`）迁入 `onefish-core` preset，profile 顶层段已删除；worker 不再继承。`work-sessions.js` 的无参 `tools.definitions()` 按全局层摘工具的写法只适用于当时的旧布局，迁移后全局视图为空时自然 no-op。**不要把这段结论照抄到 `onefish-memory` guard**：preset 作用域的工具要用 `tools.definitions(agent)` 才读得到（Agent 即 ScopeKey）；2026-12-17 实测记忆整理 guard 摘 33 个、会话只剩 8 个白名单工具。
 
 ---
 

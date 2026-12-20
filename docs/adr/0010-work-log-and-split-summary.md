@@ -56,7 +56,7 @@
              "model": "glm-5.3-flash", "reasoningEffort": "low" },
   "ownerSessionId": "…",                  // 出处，只作出处，不参与鉴权
   "files": ["package/onefish-core/lib/work-sessions.js"],
-  "commits": ["00c2763"],
+  "commits": ["a06fde9"],
   "summary": "补管理权测试，3 条断言…",     // 规则截断，auto 500 字 / manual 1200 字
   "openItems": ["真实宿主验证：跨日 current() 取值"],
   "tags": ["OneFish", "done", "tests"],
@@ -376,17 +376,17 @@ work_log_note(
 
 | commit | 内容 |
 | --- | --- |
-| `f6a3da2` / `8a6e91f` / `1267ced` | 工作记录数据层与 `work_log*` 工具（§1–§2、§5） |
-| `015ef82` | 日终对话分域（§3.0） |
-| `29bbcb4` | 日终摘要拆成日常 / 工作双段（§3.1–§3.6） |
-| `4913ef2` / `69abac8` | 分域、双段摘要与 `summaryAt` 失败路径回归 |
-| `d788e32` | 整理器对 `worklog:` 系统条目只读（§4.1 / §4.3） |
-| `53c7b5c` | 整理器只吃日常集合 + 日终写 `worklog:<day>` 记忆条目（§4.1 / §4.3） |
-| `cd96624` | 开机包【昨日工作】一行 + 主动记忆跳过 `meta.worklog`（§4.2） |
-| `616e6cc` | force 重跑时刷新 `worklog` 记忆条目 |
-| `ea48fa1` | 【昨日工作】按 worker 去重计数（被 `dcc93e8` 取代） |
-| `dcc93e8` | 开机包【近期工作】段替代【昨日工作】一行（§4.2） |
-| `c792303` | 日终结论提炼（第 3 次调用，§4.1 / §3.5） |
+| `bbb5eba` / `f6d5600` / `f3f4d96` | 工作记录数据层与 `work_log*` 工具（§1–§2、§5） |
+| `c1efdbc` | 日终对话分域（§3.0） |
+| `0fd5d1d` | 日终摘要拆成日常 / 工作双段（§3.1–§3.6） |
+| `426b475` / `0f1a2ad` | 分域、双段摘要与 `summaryAt` 失败路径回归 |
+| `62cb41f` | 整理器对 `worklog:` 系统条目只读（§4.1 / §4.3） |
+| `db72600` | 整理器只吃日常集合 + 日终写 `worklog:<day>` 记忆条目（§4.1 / §4.3） |
+| `f88dffe` | 开机包【昨日工作】一行 + 主动记忆跳过 `meta.worklog`（§4.2） |
+| `c04ff51` | force 重跑时刷新 `worklog` 记忆条目 |
+| `6960a7a` | 【昨日工作】按 worker 去重计数（被 `b858c7d` 取代） |
+| `b858c7d` | 开机包【近期工作】段替代【昨日工作】一行（§4.2） |
+| `1a0a93c` | 日终结论提炼（第 3 次调用，§4.1 / §3.5） |
 
 未验证 / 遗留：真实日终的 3 次模型调用、`worklog:<day>` 结论条目与次日开机包整段仍待真机验证（首条记录写入已验证）；分域与结论质量仍需人工抽检（见上文「负面 / 风险」）。
 
@@ -395,4 +395,4 @@ work_log_note(
 - 原「记忆整理器」位置现由 `onefish-memory` preset 的 `memory-organize-<day>` 会话承担：`consolidateDay` 分类后先写 `state/memory-runs/<day>.input.jsonl`，等整个 turn 到 `turn/end`，成功写 `<day>.md` 才记 `memoryConsolidatedAt`；旧 `memory.consolidate` JSON ops 通道只留手动入口。`memoryOrganizer` 是 `{ organize }` 适配器对象，`consolidateDay` 按 `await memoryOrganizer.organize({...})` 调用（2026-12-17 修复；真实 `createDshMemoryOrganizer` 直连 core 的回归测试断言不再出现 `memoryOrganizer is not a function`）。
 - 分类增加有限重试：单块最多 3 次；只漏条补问漏条，结构错误带原因重问整块；3 次仍失败才 pending；日志落 `plugin.log`，重复的 `对话分域：` 前缀已修。
 - 2026-12-17 真实日终（DSH 重启后自动重试）完成 2026-12-16：177 条→日常 144 / 工作 33，3 块；`memory-organize-2026-12-16` 会话创建；`state/memory-runs/2026-12-16.md` 生成；`session-index` `consolidated`、`attempts=3`、`lastError` 空。guard 按 agent scope 摘 33 个非白名单工具，整理会话 `request/header` 只剩 8 个。原「未验证/遗留」中的真实日终与次日开机包整段已验证；跨角色历史查询仍只有 `work_log`，分域与结论质量仍需抽检。全量 `npm test` 41 个文件通过（原实现状态里的 36 个为 2026-12-06 当时快照）。
-- 当前主线 `main`；本轮提交 `104828b`（37 files changed, +2610/−87；ahead `origin/main` 1，未 push）。早期 `self-reminders` 分支相关 commit 保留为历史。
+- 当前主线 `main`；本轮提交 `1f63b66`（37 files changed, +2610/−87；ahead `origin/main` 1，未 push）。早期 `self-reminders` 分支相关 commit 保留为历史。

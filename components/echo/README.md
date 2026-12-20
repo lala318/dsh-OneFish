@@ -1,5 +1,7 @@
 # onefish-component-echo
 
+当前版本：**v0.2.0**
+
 Component Contract v1 的假组件。
 
 它只验证：

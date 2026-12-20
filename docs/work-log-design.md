@@ -47,7 +47,7 @@ HANDOFF 记的是主线决策，不记流水。今天改了什么、哪个 commi
              "model": "glm-5.3-flash", "reasoningEffort": "low" },
   "ownerSessionId": "…",                  // 出处（哪个日会话派出的），只作出处
   "files": ["package/onefish-core/lib/work-sessions.js"],
-  "commits": ["00c2763"],
+  "commits": ["a06fde9"],
   "summary": "补管理权测试，3 条断言…",     // 规则截断或 LLM 摘要，见 §8 决策 2
   "openItems": ["真实宿主验证：跨日 current() 取值"],
   "tags": ["work", "onefish-core", "tests"],

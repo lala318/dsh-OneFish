@@ -1,5 +1,7 @@
 # onefish-component-bili
 
+当前版本：**v0.2.0**
+
 OneFish Core 内部的 B站频道子组件（第一版只接三件事：**看视频 / 私信 / 评论**），不作为独立 DSH bundle 安装。
 
 - 运行：由 `onefish-core` 从该目录导入工厂，并注册到 Core 组件树；profile 的顶层 bundles 只保留 `onefish-core`；

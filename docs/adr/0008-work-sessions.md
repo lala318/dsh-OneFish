@@ -201,6 +201,6 @@ MCP 进程拿不到 `sessionController`，只能走 HTTP/鉴权或直接改会�
 
 ## 2026-12-17 补充：MCP 迁移与逐 agent 隔离现状
 
-- 三条 MCP（`onefish-core` / `onefish-bili` / `onefish-self-reminder`）已于 2026-12-10（commit `53256f4`）迁入 `onefish-core` preset，profile 顶层三条已删除；新 worker 不再继承 MCP 工具与资源名单段。`work-sessions.js` 的 `restrict` 保留作存量会话/旧配置回流兜底，全局视图为空时自然 no-op。
+- 三条 MCP（`onefish-core` / `onefish-bili` / `onefish-self-reminder`）已于 2026-12-10（commit `3e8de28`）迁入 `onefish-core` preset，profile 顶层三条已删除；新 worker 不再继承 MCP 工具与资源名单段。`work-sessions.js` 的 `restrict` 保留作存量会话/旧配置回流兜底，全局视图为空时自然 no-op。
 - 2026-12-05 起已有逐 agent MCP 隔离（`agent/created` + `tools/change` + 插件加载回填、失败回滚）；上文「限制」里的「v1 没有逐 agent 的 MCP 隔离」已过期。
 - 2026-12-16 起新增 `onefish-memory` preset（8 个记忆工具）供日终记忆整理使用。它的运行时 guard 必须用 `tools.definitions(agent)` 读 preset 作用域工具；无参 `definitions()` 只看全局层。详见 `docs/HANDOFF.md`。

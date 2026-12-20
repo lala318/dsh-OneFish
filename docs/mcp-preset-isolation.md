@@ -1,10 +1,10 @@
 # 把 MCP 客户端按 preset 挂：只读查证
 
-调研日期：2026-12-05　分支：`self-reminders`　基线 commit：`004806d docs(worklog): 工作记录设计草案`
+调研日期：2026-12-05　分支：`self-reminders`　基线 commit：`00b84c0 docs(worklog): 工作记录设计草案`
 
 本文只做调研：**没有**改 `package/` 下任何代码、**没有**改 profile、**没有**重载插件、**没有** commit / push、**没有**跑 `npm test`。唯一的写入是这份文档。
 
-> **2026-12-17 状态更新（先读）**：本文是 2026-12-05 的只读调研快照，文中的分支、基线 commit、行号和「未实测」均按当时口径保留；当前主线是 `main`。当时建议的迁移已完成：三条 `dsh-mcp-client` 已挂进 `onefish-core` preset（commit `53256f4`，2026-12-10），profile 顶层三条已删除，setup 脚本只清理旧残留。2026-12-16 又新增 `onefish-memory` preset（`ONEFISH_MCP_PROFILE=memory`，8 个记忆工具）。当前实现细节见 `docs/HANDOFF.md` 与 `package/onefish-core/README.md`。
+> **2026-12-17 状态更新（先读）**：本文是 2026-12-05 的只读调研快照，文中的分支、基线 commit、行号和「未实测」均按当时口径保留；当前主线是 `main`。当时建议的迁移已完成：三条 `dsh-mcp-client` 已挂进 `onefish-core` preset（commit `3e8de28`，2026-12-10），profile 顶层三条已删除，setup 脚本只清理旧残留。2026-12-16 又新增 `onefish-memory` preset（`ONEFISH_MCP_PROFILE=memory`，8 个记忆工具）。当前实现细节见 `docs/HANDOFF.md` 与 `package/onefish-core/README.md`。
 >
 > 与本篇调研直接相关的新事实：`tools.definitions(scope)` 省略 scope 只返回全局层，看不到 preset 作用域继承的工具；`onefish-memory` 的运行时 guard 必须传 `agent`（Agent 即 ScopeKey）。2026-12-17 实测 guard 摘 33 个、`memory-organize-2026-12-16` 会话的 `request/header` 只剩 8 个白名单工具。worker 的隔离仍由迁移后的 preset 作用域完成，`work-sessions.js` 的 `restrict` 只留作兜底。
 
