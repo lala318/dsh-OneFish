@@ -28,7 +28,8 @@ const sessionController = {
     prompts.push(text);
   },
   async events() {
-    let answer = '【日常对话摘要】\n- 今天定下了召回方案\n\n【工作内容摘要】\n';
+    // 12-20 回归：当天没有工作素材时模型只回日常标题，也应正常完成日终。
+    let answer = '【日常对话摘要】\n- 今天定下了召回方案';
     if (activePrompt.includes('【待分类消息】')) {
       const ids = [...activePrompt.matchAll(/^\[([^\]]+)\]/gm)].map((match) => match[1]);
       answer = JSON.stringify({ messages: ids.map((id) => ({ id, kind: 'daily' })) });
