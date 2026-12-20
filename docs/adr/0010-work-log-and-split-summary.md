@@ -44,8 +44,8 @@
   "day": "2026-12-05",                    // 逻辑日（rolloverHour 之后算次日）
   "project": {
     "name": "OneFish",                    // git 仓库名；非 git 时用 cwd 的 basename
-    "root": "<USERPROFILE>\\.dsh\\OneFish", // git rev-parse --show-toplevel；失败为空串
-    "cwd": "<USERPROFILE>\\.dsh\\OneFish"   // work_start 的 item.cwd
+    "root": "<仓库根>", // git rev-parse --show-toplevel；失败为空串
+    "cwd": "<仓库根>"   // work_start 的 item.cwd
   },
   "sessionId": "session-…",
   "turn": 3,

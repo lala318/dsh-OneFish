@@ -170,11 +170,11 @@ const SHADOW_ENTRIES = [
 // 2026-12-20 新会话 turn 8/9 的脱敏等价 fixture：保留结构化行为与原始记忆 id，不抄真实正文。
 // 真实用户原话 / 真实记忆正文只在本地临时回放中读取，不进仓库。
 export const TURN89_ENTRY_IDS = Object.freeze({
-  namePending: 'mem_mxhzmj70ms23',
-  biliInventory: 'mem_mwbqagm3d83t',
-  workRecord: 'mem_mxaua6gf7c7z',
-  tokenAttitude: 'mem_mwn9nvqo1o5x',
-  gitLesson: 'mem_mxgdjrtty2ab',
+  namePending: 'mem_t89_name_pending',
+  biliInventory: 'mem_t89_bili_inventory',
+  workRecord: 'mem_t89_work_record',
+  tokenAttitude: 'mem_t89_token_attitude',
+  gitLesson: 'mem_git_branch_lesson',
 });
 
 const TURN89_ENTRIES = [
@@ -216,11 +216,11 @@ const TURN89_ENTRIES = [
   )),
 ];
 
-// 2026-12-20 重载后 turn 13 的脱敏等价 fixture：只保留结构化行为与原始记忆 id，不抄真实正文。
+// 2026-12-20 重载后 turn 13 的脱敏等价 fixture：只保留结构化行为与等价占位 id，不抄真实正文。
 // 真实用户原话 / 真实记忆正文只在本地临时回放中读取，不进仓库。
 export const TURN13_ENTRY_IDS = Object.freeze({
-  authReload: 'mem_mx8j1xqptdgr',
-  gitLesson: 'mem_mxgdjrtty2ab',
+  authReload: 'mem_reload_authorization',
+  gitLesson: 'mem_git_branch_lesson',
 });
 
 const TURN13_ENTRIES = [
@@ -246,8 +246,8 @@ const TURN13_ENTRIES = [
 // 2026-12-20 turn 18 的脱敏等价 fixture：两条噪声只在 context 下命中，不抄真实正文。
 // 真实用户原话 / 真实记忆正文只在本地临时回放中读取，不进仓库。
 export const TURN18_ENTRY_IDS = Object.freeze({
-  biliFishLoop: 'mem_mx5wllrfjrl8',
-  swearingPact: 'mem_mxlkvm1f3op5',
+  biliFishLoop: 'mem_bili_fish_account_loop',
+  swearingPact: 'mem_swearing_pact',
 });
 
 const TURN18_ENTRIES = [
@@ -273,7 +273,7 @@ const TURN18_ENTRIES = [
 ];
 
 const BOOT_ENTRIES = [
-  makeEntry('mem_boot_core', '身份：我是 示例角色，主人的长期助手。', {
+  makeEntry('mem_boot_core', '身份：我是示例角色，主人的长期助手。', {
     tier: 'core', importance: 5, halfLifeDays: -1,
     topicCategory: 'canon', topic: '身份', lastConfirmedAt: NOW - DAY,
   }),

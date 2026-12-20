@@ -91,14 +91,16 @@
 
           # MCP server 挂进 preset scope：只有 OneFish Core 会话才连、才看得见工具。
           # profile 顶层已无同名三段，MCP 只挂在这个 preset 里。
+          # MCP 子进程路径在加载时用 !!js 从 DSH_HOME / USERPROFILE 派生，不写死本机用户名；
+          # command 用 PATH 中的 node（DSH 的 MCP 子进程环境保留 PATH）。
           - id: mcp-onefish-core
             name: '@deepseek-ai/dsh-mcp-client'
             config:
               serverName: onefish-core
               transport: stdio
-              command: '<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              command: node
               args:
-                - '<USERPROFILE>\.dsh\OneFish\package\onefish-core\lib\mcp-core.mjs'
+                - !!js "(process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/OneFish/package/onefish-core/lib/mcp-core.mjs'"
               toolCallTimeoutMs: 120000
               startupTimeoutMs: 20000
               failOnStartupError: false
@@ -108,12 +110,12 @@
             config:
               serverName: onefish-bili
               transport: stdio
-              command: '<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              command: node
               args:
-                - '<USERPROFILE>\.dsh\OneFish\components\bili\lib\mcp.mjs'
+                - !!js "(process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/OneFish/components/bili/lib/mcp.mjs'"
               env:
-                ONEFISH_COMPONENT_STATE_DIR: '<USERPROFILE>\.dsh\onefish-data\components\bili'
-                ONEFISH_COMPONENT_CONFIG_FILE: '<USERPROFILE>\.dsh\onefish-data\components\bili\config.json'
+                ONEFISH_COMPONENT_STATE_DIR: !!js "(process.env.ONEFISH_CORE_HOME || (process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/onefish-data') + '/components/bili'"
+                ONEFISH_COMPONENT_CONFIG_FILE: !!js "(process.env.ONEFISH_CORE_HOME || (process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/onefish-data') + '/components/bili/config.json'"
               toolCallTimeoutMs: 600000
               startupTimeoutMs: 20000
               failOnStartupError: false
@@ -123,11 +125,11 @@
             config:
               serverName: onefish-self-reminder
               transport: stdio
-              command: '<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              command: node
               args:
-                - '<USERPROFILE>\.dsh\OneFish\components\self-reminder\lib\mcp.mjs'
+                - !!js "(process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/OneFish/components/self-reminder/lib/mcp.mjs'"
               env:
-                ONEFISH_CORE_HOME: '<USERPROFILE>\.dsh\onefish-data'
+                ONEFISH_CORE_HOME: !!js "process.env.ONEFISH_CORE_HOME || (process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/onefish-data'"
               toolCallTimeoutMs: 60000
               startupTimeoutMs: 20000
               failOnStartupError: false
@@ -269,9 +271,9 @@
             config:
               serverName: onefish-memory
               transport: stdio
-              command: '<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              command: node
               args:
-                - '<USERPROFILE>\.dsh\OneFish\package\onefish-core\lib\mcp-core.mjs'
+                - !!js "(process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/OneFish/package/onefish-core/lib/mcp-core.mjs'"
               env:
                 ONEFISH_MCP_PROFILE: memory
               toolCallTimeoutMs: 120000

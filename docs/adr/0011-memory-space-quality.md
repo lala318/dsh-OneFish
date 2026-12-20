@@ -8,7 +8,7 @@
 ## 实施记录（2026-12-20 核对）
 
 - 2026-12-18 已实现本 ADR 的代码与写入硬约束；真实迁移于 2026-12-18 23:21 执行，迁移时 baseline 776 条（与《ADR-0012》记录一致）。
-- **不重拍 baseline**：当前 782 条，baseline 的 776 个 id 全部仍在；`missing-baseline` 6 条均为迁移后新增——`mem_mxt6oiv3n1uf`、`mem_mxtfagcr93cs`、`worklog:2026-12-18`，以及 12-19 日终的 `mem_mxuumbrz24um`、`mem_mxuunlqnpz1n`、`worklog:2026-12-19`。
+- **不重拍 baseline**：当前 782 条，baseline 的 776 个 id 全部仍在；`missing-baseline` 6 条均为迁移后新增——`mem_<新增1>`、`mem_<新增2>`、`worklog:2026-12-18`，以及 12-19 日终的 `mem_<新增3>`、`mem_<新增4>`、`worklog:2026-12-19`。
 - 另 46 条时间戳变化（43 个 id：`updatedAt` 43 条、`lastConfirmedAt` 3 条）均晚于 baseline，属迁移后正常业务变更；`validate` 是迁移时一次性对账，不作常规体检。详细只读核对见 `docs/HANDOFF.md` §4.7。
 
 ## 背景

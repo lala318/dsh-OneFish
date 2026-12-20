@@ -17,20 +17,20 @@
 桌面版把整个 DSH 运行时打进了一个 asar 包。**真实的包源码根目录是 asar 内的 `dsh/node_modules/`**：
 
 ```
-<USERPROFILE>\AppData\Local\Programs\DeepSeek Harness\resources\app.asar
+$env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar
   └── dsh\node_modules\@deepseek-ai\<package>\{src,lib}
 ```
 
-- asar 文件本身：`<USERPROFILE>\AppData\Local\Programs\DeepSeek Harness\resources\app.asar`（约 209 MB）
+- asar 文件本身：`$env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar`（约 209 MB）
 - `app.asar.unpacked\dsh\node_modules` 里只有原生模块（node-pty、koffi、fontkit 等），**没有** `dsh-tools` / `dsh-agent` 的 JS。
-- 桌面运行时版本（`<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json`）：`desktopVersion 0.2.2-rc.3`。
-- 本机另一个 DSH 依赖树 `<USERPROFILE>\.dsh\surfcore-repo\node_modules\@deepseek-ai` 是 **0.1.1-rc.2**，包结构已经不同（那里叫 `dsh-agent-presets`，新版叫 `dsh-agent-preset` + `dsh-agent-preset-registry`）。**本文所有结论以 0.2.2-rc.3 的 asar 为准，没有引用 surfcore-repo 的旧版。**
+- 桌面运行时版本（`$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json`）：`desktopVersion 0.2.2-rc.3`。
+- 本机另一个 DSH 依赖树 `$env:USERPROFILE\.dsh\surfcore-repo\node_modules\@deepseek-ai` 是 **0.1.1-rc.2**，包结构已经不同（那里叫 `dsh-agent-presets`，新版叫 `dsh-agent-preset` + `dsh-agent-preset-registry`）。**本文所有结论以 0.2.2-rc.3 的 asar 为准，没有引用 surfcore-repo 的旧版。**
 
 因为 PowerShell/read 工具都进不去 asar，我把需要的包解到了 `%TEMP%` 再阅读：
 
 ```
-解包副本根：<USERPROFILE>\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\
-解包脚本：  <USERPROFILE>\AppData\Local\Temp\asarprobe\asarprobe.mjs
+解包副本根：$env:USERPROFILE\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\
+解包脚本：  $env:USERPROFILE\AppData\Local\Temp\asarprobe\asarprobe.mjs
 ```
 
 下文写法约定：
@@ -42,7 +42,7 @@
 复现解包（不需要任何依赖，纯 Node）：
 
 ```bash
-node <上面那个 asarprobe.mjs> "<USERPROFILE>\AppData\Local\Programs\DeepSeek Harness\resources\app.asar" \
+node <上面那个 asarprobe.mjs> "$env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar" \
   extract "dsh/node_modules/@deepseek-ai/(dsh-tools|dsh-agent|dsh-agent-preset|dsh-agent-preset-registry|dsh-mcp-client|dsh-mcp-manager|dsh-mcp-resources|dsh-scope)/.*" <输出目录>
 ```
 
@@ -50,13 +50,13 @@ node <上面那个 asarprobe.mjs> "<USERPROFILE>\AppData\Local\Programs\DeepSeek
 
 ### 0.2 OneFish 侧文件
 
-- `<USERPROFILE>\.dsh\OneFish\package\onefish-core\lib\work-sessions.js`
-- `<USERPROFILE>\.dsh\OneFish\package\onefish-core\lib\index.js`
-- `<USERPROFILE>\.dsh\OneFish\package\onefish-core\presets\onefish-core.patch.yml`
-- `<USERPROFILE>\.dsh\OneFish\package\onefish-core\test\work-sessions.test.mjs`
-- `<USERPROFILE>\.dsh\profiles\desktop\cordis.patch.yml`（profile 组合，MCP 行在这里）
+- `$env:USERPROFILE\.dsh\OneFish\package\onefish-core\lib\work-sessions.js`
+- `$env:USERPROFILE\.dsh\OneFish\package\onefish-core\lib\index.js`
+- `$env:USERPROFILE\.dsh\OneFish\package\onefish-core\presets\onefish-core.patch.yml`
+- `$env:USERPROFILE\.dsh\OneFish\package\onefish-core\test\work-sessions.test.mjs`
+- `$env:USERPROFILE\.dsh\profiles\desktop\cordis.patch.yml`（profile 组合，MCP 行在这里）
 
-另外确认了一条部署事实：profile 的 `package.json` 里 `onefish-core` 是 `link:<USERPROFILE>/.dsh/plugins/onefish-core`，而该目录是 Junction，指向 `<USERPROFILE>\.dsh\OneFish\package\onefish-core`。所以**改仓库 = 改插件本体**，重载插件后生效。
+另外确认了一条部署事实：profile 的 `package.json` 里 `onefish-core` 是 `link:<DSH_HOME>/plugins/onefish-core`，而该目录是 Junction，指向 `$env:USERPROFILE\.dsh\OneFish\package\onefish-core`。所以**改仓库 = 改插件本体**，重载插件后生效。
 
 ---
 
@@ -84,7 +84,7 @@ node <上面那个 asarprobe.mjs> "<USERPROFILE>\AppData\Local\Programs\DeepSeek
 方法本体（`dsh-tools` 的 `ToolsService`）：
 
 - `app.asar\dsh\node_modules\@deepseek-ai\dsh-tools\src\index.ts:155-189`（`restrict`）
-  - 解包副本：`<USERPROFILE>\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\dsh-tools\src\index.ts:155-189`
+  - 解包副本：`$env:USERPROFILE\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\dsh-tools\src\index.ts:155-189`
 - 编译产物：同包 `lib\index.js:451-468`
 - 类型/接口注释：同包 `README.zh.md:88`「对单个 agent 继承的全局工具应用允许或拒绝掩码；**掩码取交集**，作用域注册保持可见，限制在 dispose（资源释放）时解除」
 
@@ -155,7 +155,7 @@ admits(name: string): boolean {
 - 硬调：`dsh-tools\src\pipeline.ts:73`（`this.tools.executable(name, scope, toolSet)`）→ `:278`/`:521`/`:590` `if (tool === undefined) throw new ToolNotFoundError(exec.name)`。
 - 错误码：`dsh-tools\src\contracts.ts:286-308`（`ToolNotFoundError`，`code: 'UNKNOWN_TOOL'`）。
 
-**边界（很重要）**：restrict 只能摘「继承来的全局 / 祖先作用域」工具，**摘不掉 agent 自己作用域里注册的工具**——`dsh-tools\src\index.ts:219-225` 里 `own` 层的注册直接进 `visible`，不经过 `admits()`；`README.zh.md:88` 也写着「作用域注册保持可见」。当前 OneFish 的三个 MCP client 都挂在 profile 根（`<USERPROFILE>\.dsh\profiles\desktop\cordis.patch.yml:131-186`），是全局注册，所以在可摘范围内。
+**边界（很重要）**：restrict 只能摘「继承来的全局 / 祖先作用域」工具，**摘不掉 agent 自己作用域里注册的工具**——`dsh-tools\src\index.ts:219-225` 里 `own` 层的注册直接进 `visible`，不经过 `admits()`；`README.zh.md:88` 也写着「作用域注册保持可见」。当前 OneFish 的三个 MCP client 都挂在 profile 根（`$env:USERPROFILE\.dsh\profiles\desktop\cordis.patch.yml:131-186`），是全局注册，所以在可摘范围内。
 
 ### A.5 对同一个 agent 重复 restrict 同名单：会报错吗？会清掉别的工具吗？
 
@@ -359,9 +359,9 @@ composedPreset(ctx: Context): string | undefined { return this.generationFor(ctx
 
 ### 5.1 `onefish-work` preset 的定义文件
 
-`<USERPROFILE>\.dsh\OneFish\package\onefish-core\presets\onefish-core.patch.yml:90-176`（`- id: preset-onefish-work` / `config.id: onefish-work`，行 90-96 起，`plugins:` 列表到 176 行结束）。
+`$env:USERPROFILE\.dsh\OneFish\package\onefish-core\presets\onefish-core.patch.yml:90-176`（`- id: preset-onefish-work` / `config.id: onefish-work`，行 90-96 起，`plugins:` 列表到 176 行结束）。
 
-它通过 bundle 注册：`<USERPROFILE>\.dsh\OneFish\package\onefish-core\package.json` 的 `dsh.bundle.patch` 含 `./presets/onefish-core.patch.yml`。
+它通过 bundle 注册：`$env:USERPROFILE\.dsh\OneFish\package\onefish-core\package.json` 的 `dsh.bundle.patch` 含 `./presets/onefish-core.patch.yml`。
 
 ### 5.2 preset 支持哪些配置字段
 
@@ -396,7 +396,7 @@ export interface PresetDefinition {
 **不能。** 原因是结构性的，不只是「没有这个字段」：
 
 1. `plugins` 只决定**往该 agent 作用域里额外挂哪些插件**：`app.asar\dsh\node_modules\@deepseek-ai\dsh-agent-preset-registry\src\mount.ts:204-215`（`mountPreset()` → `prepareProfileEntries` → 子树），`:213` 还会因为「preset 服务泄漏到 root realm」直接抛错。
-2. 全局工具是**另一条路径**注册的：profile 根行的 `dsh-mcp-client`（`<USERPROFILE>\.dsh\profiles\desktop\cordis.patch.yml:131-186`，三个 server：`onefish-bili` / `onefish-self-reminder` / `onefish-core`）→ `app.asar\dsh\node_modules\@deepseek-ai\dsh-mcp-client\src\tools.ts:176-178` `ctx.tools.register(definition)`；root 上下文 ⇒ 落到 `ScopedLayers.global` 层（`dsh-scope\src\store.ts:236-237`）。
+2. 全局工具是**另一条路径**注册的：profile 根行的 `dsh-mcp-client`（`$env:USERPROFILE\.dsh\profiles\desktop\cordis.patch.yml:131-186`，三个 server：`onefish-bili` / `onefish-self-reminder` / `onefish-core`）→ `app.asar\dsh\node_modules\@deepseek-ai\dsh-mcp-client\src\tools.ts:176-178` `ctx.tools.register(definition)`；root 上下文 ⇒ 落到 `ScopedLayers.global` 层（`dsh-scope\src\store.ts:236-237`）。
 3. 读取时是**向下继承**：`dsh-tools\src\index.ts:200-218` 先把 global 层全部铺上，再叠作用域链；**preset 只能加，不能减**。
 4. 资源类工具同理，这三个名字来自 `app.asar\dsh\node_modules\@deepseek-ai\dsh-mcp-resources\src\tools.ts:31-56`（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`），插件挂在 base bundle：`app.asar\dsh\node_modules\@deepseek-ai\dsh-base\cordis.patch.yml:507-508`。
 
@@ -423,7 +423,7 @@ private join(ctx: Context, key: ScopeKey, generation: Generation): void {
 
 - 该插件 ctx 的 scope = preset key（因为整棵子树在 preset 的 scope ctx 下，`mount.ts:204-209`），所以满足 `restrict()` 的 scoped 要求；
 - 但 preset 是**注册即热加载**（`index.ts:114` `record.ready = this.activate(record)`，`register()` 内 `await record.ready`：`:114-116`），启动早期 MCP 工具**很可能还没注册**。此时 `restrict()` 会因「unknown global tool」整条抛错（A.5 第 3 条），而 `mountPreset` 对失败行是**直接抛错**（`mount.ts:210-213`）⇒ preset 挂载失败 ⇒ worker 建不出来。所以这个插件**必须先判空、并且靠 `tools/change` 延迟补摘**，绝不能在第一版名单为空时硬调。
-- 该路径还有一个未确认点：preset 行 `name` 要能解析到一个 OneFish 自有的子路径导出（例如把隔离逻辑作为 `onefish-core/work-isolation` 导出）。profile 用 `link:` 引 onefish-core（`<USERPROFILE>\.dsh\profiles\desktop\package.json`），`prepareProfileEntries(ctx, plugins, ctx.baseUrl)` 以 profile 为解析基准（`mount.ts:209`），理论上可解析，但我**没有实地验证**（见 §8.1）。
+- 该路径还有一个未确认点：preset 行 `name` 要能解析到一个 OneFish 自有的子路径导出（例如把隔离逻辑作为 `onefish-core/work-isolation` 导出）。profile 用 `link:` 引 onefish-core（`$env:USERPROFILE\.dsh\profiles\desktop\package.json`），`prepareProfileEntries(ctx, plugins, ctx.baseUrl)` 以 profile 为解析基准（`mount.ts:209`），理论上可解析，但我**没有实地验证**（见 §8.1）。
 
 ---
 
@@ -569,7 +569,7 @@ sweepLiveAgents('插件加载');
 **改哪里**：两处
 
 1. 新增隔离插件（新文件，建议 `package\onefish-core\lib\work-isolation.js`），并从 `package\onefish-core\package.json` 的 `exports` 暴露一个子路径；
-2. `<USERPROFILE>\.dsh\OneFish\package\onefish-core\presets\onefish-core.patch.yml` 的 `onefish-work.plugins` 里加一行（现文件 `:97-176`），例如
+2. `$env:USERPROFILE\.dsh\OneFish\package\onefish-core\presets\onefish-core.patch.yml` 的 `onefish-work.plugins` 里加一行（现文件 `:97-176`），例如
    ```yaml
    - id: work-isolation
      name: 'onefish-core/work-isolation'
@@ -613,7 +613,7 @@ sweepLiveAgents('插件加载');
 
 ## 8. 未确认项（没有查实，不当作结论）
 
-1. **preset 行能否解析到 `onefish-core` 的子路径导出**（方案 3 的前提）。profile 用 `link:<USERPROFILE>/.dsh/plugins/onefish-core`（Junction → 仓库），`prepareProfileEntries(ctx, plugins, ctx.baseUrl)` 在 `mount.ts:209` 以 profile 目录为基准解析，理论上可命中 `exports`，但**我没有实测**；`prepareProfileEntries` 的内部解析实现（属 `@deepseek-ai/dsh-app-boot`）我也没有读，所以这只是推断。
+1. **preset 行能否解析到 `onefish-core` 的子路径导出**（方案 3 的前提）。profile 用 `link:<DSH_HOME>/plugins/onefish-core`（Junction → 仓库），`prepareProfileEntries(ctx, plugins, ctx.baseUrl)` 在 `mount.ts:209` 以 profile 目录为基准解析，理论上可命中 `exports`，但**我没有实测**；`prepareProfileEntries` 的内部解析实现（属 `@deepseek-ai/dsh-app-boot`）我也没有读，所以这只是推断。
 2. **`composedPreset(agent.ctx)` 与 `presetForSession(agent.session)` 是否会返回不同结果**（preset generation 退役/切换的边界）。代码上两者读不同来源（`agent-preset-registry\src\index.ts:89-91` vs `:333`），未观察到不一致，但也**没有构造过退役场景**。
 3. **插件重载后旧 preset generation 与已存活 agent 的绑定是否保留**。`bindings` 是 per-registry 的 `WeakMap`（`agent-preset-registry\src\index.ts:64`），registry 重载后是否会用新 generation 重绑旧 agent——没查实。这条只影响方案 3 的「重载后是否仍覆盖旧 agent」，不影响方案 1/2。
 4. **`mcp-manager/status` 在本部署的实际触发频率与时刻**。只确认了插件挂载行存在（`dsh-web-app\cordis.patch.yml:153-155`）和事件签名（`dsh-mcp-manager\src\types.ts:33-47`），没有实测它在「重连 → 新工具可用」之间是否严格早于 `tools/change`。

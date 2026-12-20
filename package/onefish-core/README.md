@@ -7,7 +7,7 @@
 - 顶层 DSH 插件宿主：`onefish-core`（OneFish profile 中唯一的顶层 bundle）
 - 内部子组件：Core 从 `components/*/lib/index.js` 装载B站与自用定时记事，并注册到 Core component registry；它们不是独立DSH bundle
 - Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / board_read / board_write / idle_* / persona_get / session_get；主会话另有只读 `memory_preflight`）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集 8 个（含 `memory_day_read`，不含 preflight）
-- B站与定时记事的 MCP 客户端也挂在 `onefish-core` preset 里；这不等于组件包进入 profile bundles
+- B站与定时记事的 MCP 客户端也挂在 `onefish-core` preset 里；这不等于组件包进入 profile bundles。preset 里的 MCP `command` 用 PATH 中的 `node`，仓库/数据路径用 `!!js` 在加载时从 `DSH_HOME` / `USERPROFILE` 派生，不写死本机路径；`node` 不在 PATH 时 MCP 不会加载
 - agent preset：`onefish-core`（对话/记忆/频道/编排）、`onefish-work`（执行：读写文件、命令、后台任务、完整 web）与 `onefish-memory`（日终记忆整理分身；新 preset 需重启/重载 DSH 才认）
 - 工作会话工具：`session_list`、`work_start`、`work_send`、`work_status`、`work_read`、`work_stop`（只对 `onefish-core` preset 可见）
 - 记忆整理分身工具面兜底：宿主侧 `lib/memory-tool-guard.js` 用 `tools.definitions(agent)` 读取当前 agent 作用域可见的工具（不传 scope 只看全局层，看不到 preset 继承工具），再用 `tools.restrict` 只保留 8 个 `mcp__onefish-memory__*`；只处理 `onefish-memory`，不影响 core/worker。2026-12-17 实测摘 33 个、会话只剩 8 个工具
@@ -174,8 +174,8 @@ embedding 配置：
 ```json
 {
   "embedding": {
-    "runtimeDir": "C:/Users/you/.dsh/cache/onefish/runtime/onnx-embed",
-    "modelDir": "C:/Users/you/.dsh/cache/onefish/runtime/onnx-embed/model"
+    "runtimeDir": "~/.dsh/cache/onefish/runtime/onnx-embed",
+    "modelDir": "~/.dsh/cache/onefish/runtime/onnx-embed/model"
   }
 }
 ```
@@ -190,7 +190,7 @@ embedding 配置：
 - **每轮召回**：共享 `memory.retrieve` 选候选；query 只含当前消息 + 最近 2 条用户原话（context ≤300 字、总长 ≤800 字，超限保留最新；注入前缀不进 query / `recentUserTexts`）。默认证据门 `semanticMinCos=0.72`、双通道 `dualChannelSemanticMinCos=0.55` + `lexicalMinScore=0.55`、topic `topicMatchMinSemantic=0.67` + `topicMatchTagMaxShare=0.05`、语义 / topic 共用护栏 `semanticGuardMinAnchors=2` 或 `semanticGuardMinLexical=0.15`、降级 lexical-only `lexicalOnlyMinScore=0.65` + anchors≥2。`topK=3` / `maxChars=600` / `maxItemChars=1200`；可见集 = boot ids + 12 轮冷却；硬超时 600ms；输出【记忆召回】+ `- [kind] 完整正文`。当前 shadow 只写诊断、不注入。`topicMatch` 证据只认当前消息；context 只用于语义 / 词面等其余部分（V1）。semantic 分支在护栏启用时另要求 `currentAnchors>=1`（只按当前消息计算；guard 全关跳过；R1b）。
 - **写入候选**：主会话只读 `memory_preflight`（add / update / supersede 的 gate / topic / related，正文完整；仅提示，不强制门禁）；`memory_list` 增加 `topic` / `topicCategory` / `ids` 过滤（省略 `status` 仍返回 active + dormant）；`memory_update` / `memory_supersede` 接受 `relation` / `relations`。update / supersede 正文变更与 add 共用 `memory.similarity.*` 与 relation 三分；target 排除，迁移 / 系统 / merge 豁免，只改元数据不触发；`memory.writeGate.updateSupersede` 当前 shadow。
 - **12-20 运行定案**：不重拍迁移 baseline（当前 782 条 / baseline 776；missing-baseline 6 条均为迁移后新增，46 条时间戳变化 / 43 个 id 属正常业务；`validate` 只作迁移时一次性对账）；writeGate 暂无正文变更 shadow 样本，继续 shadow；性能实测 recall 预热 p50/p95 40.5/44ms、冷首调 351ms，boot 预热 p95 17–20ms、冷首调 38–50ms（冷未达 <20ms 目标；一天一次，暂不优化）。详见 ADR-0011/0012 与 HANDOFF §4.7。
-- **12-19 shadow 首日观察与 12-20 校准**：重载后至封存 turn 29–48 共 20 条决策 = no-hit 11 / ok 4（turn 40–43，本地 12-20 00:48–00:55）/ prefix 3 / short 1 / social 1；4 个 ok 轮共 6 个 would-inject id，其中 4 条为陈旧/无关噪声，2 条为弱相关/低价值旧事。12-20 第一轮先把 topic 分支纳入同口径证据护栏并补 N31–N34（合成 98/98、真实快照 6/6）；第二轮按新会话 turn 8/9 复核补 N35/N36，把 `topicMatchMinSemantic` 0.65→0.67（合成 100/100、真实快照 6/6），SP1 0.6934 与 token 0.6791 保留，turn 8「名字待定」、turn 9 B站存货 / 工作记录设计决策 / git 教训不选。旧会话回放残留 turn 40 旧卡、turn 42 core 与一条旧事件语义；仍 shadow。12-20 新会话截至 12:49（旧代码观测）：turn 8 ok `[mem_mxhzmj70ms23]`、turn 9 ok `[mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]`、turn 10 工作通知前缀；18 个 boot 可见 id 已记录。第三轮（重载后 turn 13 / V1）：线上 `[mem_mx8j1xqptdgr, mem_mxgdjrtty2ab]` 中 git 教训的 tag `git` 来自 context，定 V1 后模拟只留 `mem_mx8j1xqptdgr`，补 N37；合成 101/101、真实快照 6/6，既有 100+6 输出 0 差异，turn 8/9 与 12-19 四轮不变。V1 于 06:56:56Z 重载生效。第四轮（重载后 turn 18 / R1b）：线上 `[mem_mx5wllrfjrl8, mem_mxlkvm1f3op5]` 两条 semantic、全量 anchors 全来自 context、`currentAnchors=0`；定 R1b 后清空，补 N38；合成 102/102、真实快照 6/6，既有 101+6 输出 0 差异，turn 8/9/13/14 与 12-19 四轮不变；R1b 代码已实现、待下次重载。
+- **12-19 shadow 首日观察与 12-20 校准**：重载后至封存 turn 29–48 共 20 条决策 = no-hit 11 / ok 4（turn 40–43，本地 12-20 00:48–00:55）/ prefix 3 / short 1 / social 1；4 个 ok 轮共 6 个 would-inject id，其中 4 条为陈旧/无关噪声，2 条为弱相关/低价值旧事。12-20 第一轮先把 topic 分支纳入同口径证据护栏并补 N31–N34（合成 98/98、真实快照 6/6）；第二轮按新会话 turn 8/9 复核补 N35/N36，把 `topicMatchMinSemantic` 0.65→0.67（合成 100/100、真实快照 6/6），SP1 0.6934 与 token 0.6791 保留，turn 8「名字待定」、turn 9 B站存货 / 工作记录设计决策 / git 教训不选。旧会话回放残留 turn 40 旧卡、turn 42 core 与一条旧事件语义；仍 shadow。12-20 新会话截至 12:49（旧代码观测）：turn 8 ok `[mem_t89_name_pending]`、turn 9 ok `[mem_t89_bili_inventory, mem_t89_work_record, mem_t89_token_attitude]`、turn 10 工作通知前缀；18 个 boot 可见 id 已记录。第三轮（重载后 turn 13 / V1）：线上 `[mem_reload_authorization, mem_git_branch_lesson]` 中 git 教训的 tag `git` 来自 context，定 V1 后模拟只留 `mem_reload_authorization`，补 N37；合成 101/101、真实快照 6/6，既有 100+6 输出 0 差异，turn 8/9 与 12-19 四轮不变。V1 于 06:56:56Z 重载生效。第四轮（重载后 turn 18 / R1b）：线上 `[mem_bili_fish_account_loop, mem_swearing_pact]` 两条 semantic、全量 anchors 全来自 context、`currentAnchors=0`；定 R1b 后清空，补 N38；合成 102/102、真实快照 6/6，既有 101+6 输出 0 差异，turn 8/9/13/14 与 12-19 四轮不变；R1b 代码已实现、待下次重载。
 
 关键默认配置（节选；未列出的键保持代码默认）：
 

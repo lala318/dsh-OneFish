@@ -22,9 +22,9 @@
 app.asar\dsh\node_modules\@deepseek-ai\<package>\src\<file>.ts:行号
 ```
 
-- asar：`<USERPROFILE>\AppData\Local\Programs\DeepSeek Harness\resources\app.asar`
-- 解包副本（行号一致，方便复核）：`<USERPROFILE>\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\`
-- 解包脚本：`<USERPROFILE>\AppData\Local\Temp\asarprobe\asarprobe.mjs`（用法见 `docs/work-isolation-gaps.md` §0.1）
+- asar：`$env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar`
+- 解包副本（行号一致，方便复核）：`$env:USERPROFILE\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\`
+- 解包脚本：`$env:USERPROFILE\AppData\Local\Temp\asarprobe\asarprobe.mjs`（用法见 `docs/work-isolation-gaps.md` §0.1）
 - 运行时版本：0.2.2-rc.3（`runtime.json` 的 `desktopVersion`，与上一份调研一致）
 
 每个包同时有 `src/*.ts` 和 `lib/*.js`。语义以 `src` 为准；本文行号默认指 `src`，个别地方补充 `lib`。
@@ -35,13 +35,13 @@ app.asar\dsh\node_modules\@deepseek-ai\<package>\src\<file>.ts:行号
 - `package\onefish-core\presets\onefish-core.patch.yml`（176 行；`preset-onefish-core` 的 `plugins` 在第 14–88 行，`preset-onefish-work` 在第 97–176 行）
 - `package\onefish-core\scripts\setup-dsh.mjs`（会往 profile 写 `mcp-onefish-core`）
 - `components\bili\scripts\setup-dsh.mjs`、`components\self-reminder\scripts\setup-dsh.mjs`（各自往 profile 写自己的 MCP 段）
-- profile：`<USERPROFILE>\.dsh\profiles\desktop\cordis.patch.yml`（三个 MCP 条目在 129–143、145–158、174–186 行）
+- profile：`$env:USERPROFILE\.dsh\profiles\desktop\cordis.patch.yml`（三个 MCP 条目在 129–143、145–158、174–186 行）
 
 ### 0.3 额外的实证证据（不是源码，但是本机真实运行结果）
 
 历史会话日志（zstd 压缩的 JSONL）里有真实记录，能直接看到「尾巴」长什么样：
 
-- `<USERPROFILE>\.dsh\sessions\<workspace-slug>\session-5c7b9e5d-6a43-46c5-8221-6f06eb7d56ff\session.v4.jsonl.zstd`（`onefish-work`）：
+- `$env:USERPROFILE\.dsh\sessions\<workspace-slug>\<session-id>\session.v4.jsonl.zstd`（`onefish-work`）：
   - 第 11 条记录（0 基下标 10）是 `system/message`，5230 字符，**包含 `## MCP resource servers` 段**，原文列出 `["onefish-bili","onefish-core","onefish-self-reminder"]`，并让模型用 `list_mcp_resources` 等工具；
   - 同一个 `system/message` 里 **没有** `### MCP server:`（即没有服务器 instructions）；
   - 同一会话的 `request/header` 共 27 个工具，**0 个 `mcp__*`、0 个资源工具**。
@@ -54,7 +54,7 @@ app.asar\dsh\node_modules\@deepseek-ai\<package>\src\<file>.ts:行号
   - 一个 `onefish-core` 会话的 `request/header`：58 个工具，其中 30 个 `mcp__*` + 3 个资源工具；
   - 一个 `standard` 会话：80 个工具，其中 32 个 `mcp__*`；
   - 一个 `onefish-work` 会话：27 个工具，0 个 `mcp__*`（被 restrict 摘掉了）。
-- OneFish 插件日志 `<USERPROFILE>\.dsh\onefish-data\logs\plugin.log`：`工作会话 MCP 工具已隔离：…（本次 33 个，累计 33 个）`（33 = 30 个 `mcp__*` + 3 个资源工具）。
+- OneFish 插件日志 `$env:USERPROFILE\.dsh\onefish-data\logs\plugin.log`：`工作会话 MCP 工具已隔离：…（本次 33 个，累计 33 个）`（33 = 30 个 `mcp__*` + 3 个资源工具）。
 
 > 结论（先给一句）：**尾巴是真的，但当前尾巴的内容不是「服务器 instructions」，而是 `dsh-mcp-resources` 的服务器名单段**。三个 MCP server 都没有设置 `instructions`（`package/onefish-core/lib/mcp-core.mjs:19`、`components/bili/lib/mcp.mjs:96`、`components/self-reminder/lib/mcp.mjs:14` 的 `new McpServer({...})` 只传 `name`/`version`），所以 `mcp-client` 的 `### MCP server: <name>` 段从来没出现过。机制上如果哪个 server 以后发了 instructions，它会走同一条泄漏路径（§B.2）。
 
@@ -510,7 +510,7 @@ for (const name of ['mcp:onefish-core', 'mcp:onefish-bili', 'mcp:onefish-self-re
 
 ### 6.4 读会话日志的最小脚本
 
-会话日志是 zstd 压缩的 JSONL：`<USERPROFILE>\.dsh\sessions\<workspace-slug>\<sessionId>\session.v4.jsonl.zstd`。Node 26 自带 `zlib.zstdDecompressSync`。把下面存成 `check-session.mjs`，传会话文件路径：
+会话日志是 zstd 压缩的 JSONL：`$env:USERPROFILE\.dsh\sessions\<workspace-slug>\<sessionId>\session.v4.jsonl.zstd`。Node 26 自带 `zlib.zstdDecompressSync`。把下面存成 `check-session.mjs`，传会话文件路径：
 
 ```js
 import fs from 'node:fs';
@@ -558,7 +558,7 @@ for (const line of text.split('\n')) {
 
 **阶段 A（加）**
 
-在 `presets/onefish-core.patch.yml` 的 `preset-onefish-core.config.plugins`（第 14–88 行）末尾追加三条（原 profile 行原样搬过来，只补加固字段）：
+在 `presets/onefish-core.patch.yml` 的 `preset-onefish-core.config.plugins`（第 14–88 行）末尾追加三条（路径改由 `DSH_HOME` / `USERPROFILE` 在加载时派生，不写死本机路径，只补加固字段）：
 
 ```yaml
           - id: mcp-onefish-core
@@ -566,9 +566,9 @@ for (const line of text.split('\n')) {
             config:
               serverName: onefish-core
               transport: stdio
-              command: '<USERPROFILE>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+              command: node
               args:
-                - '<USERPROFILE>\.dsh\OneFish\package\onefish-core\lib\mcp-core.mjs'
+                - !!js "(process.env.DSH_HOME || process.env.USERPROFILE + '/.dsh') + '/OneFish/package/onefish-core/lib/mcp-core.mjs'"
               toolCallTimeoutMs: 120000
               startupTimeoutMs: 30000        # 加固：卡死的 server 不会把 preset 挂载挂住
               failOnStartupError: false      # 显式：连接失败只少工具，不毁 preset

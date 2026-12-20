@@ -6,17 +6,17 @@
 
 | 项 | 值 |
 | --- | --- |
-| 仓库 | `<USERPROFILE>\.dsh\OneFish` |
+| 仓库 | `$env:USERPROFILE\.dsh\OneFish` |
 | 分支 | `main`（HEAD 以 `git log -1` 为准；提交 `104828b` 时 ahead `origin/main` 1、未 push、工作区干净） |
-| 数据根 | `<USERPROFILE>\.dsh\onefish-data` |
+| 数据根 | `$env:USERPROFILE\.dsh\onefish-data` |
 | 插件日志 | `~/.dsh/onefish-data/logs/plugin.log` |
-| DSH 会话 | `<USERPROFILE>\.dsh\sessions` |
-| DSH profile | `<USERPROFILE>\.dsh\profiles\desktop` |
+| DSH 会话 | `$env:USERPROFILE\.dsh\sessions` |
+| DSH profile | `$env:USERPROFILE\.dsh\profiles\desktop` |
 | 运行时 | Node v26.13.0 |
 | 包管理 | 只装了 npm；pnpm 未安装（测试统一用 npm） |
 
 ```powershell
-cd <USERPROFILE>\.dsh\OneFish\package\onefish-core
+cd $env:USERPROFILE\.dsh\OneFish\package\onefish-core
 npm test          # 41 个测试文件
 npm run doctor    # 线上体检
 ```
@@ -61,9 +61,9 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - 12-20 首个新会话 boot 已验证：`bootPackStatus=injected`、`bootPackChars=5807`、18 个 `bootPackMemoryIds`（含 `mem_mwcbtwbv0jwn`）、`bootPackMemoryDropped=234` 全因 `maxChars`；单个【长期记忆】块、无旧【核心记忆】/【主动记忆】、无「已截断」，18 条正文均完整（2 条内部换行按单行渲染折成空格），在 6000 字总预算内。12-19 旧会话已封存归档。
 - 12-19 shadow 首日（重载后 turn 29–48）复盘：20 条决策 = `no-hit` 11 / `ok` 4（turn 40–43，本地 12-20 00:48–00:55）/ `prefix` 3 / `short` 1 / `social` 1；全程 `degraded=false`、无 timeout/error。4 个 `ok` 轮共 6 个 would-inject id，其中 4 条为陈旧/无关噪声，另 2 条为弱相关/低价值旧事。
 - 2026-12-20 重载前两轮校准（N31–N36）：topic 分支与纯语义共用护栏，`topicMatchMinSemantic=0.67`、`topicMatchTagMaxShare=0.05`；补 N31–N36。第一轮 N31–N34 消掉低证据 topic / context 噪声，第二轮 N35/N36 按新会话 turn 8/9 的「待定」、B站存货、工作记录设计决策、git 教训校准到 0.67；合成 100/100、真实快照 6/6，SP1 0.6934 与 token 0.6791 保留，turn 8 不再选名字待定、turn 9 只留 token 态度。旧会话回放残留 turn 40 旧 QQ 卡（当前 archived）、turn 42 core（旧会话 `visibleIds=[]`，12-20 boot ids 已含）和一条旧事件语义条目。**仍 shadow，不切 enforce。**
-- 12-20 新会话截至 12:49（旧代码 shadow 观测）：turn 2 定时记事前缀、turn 3 工作通知前缀、turn 4/5 `no-hit`、turn 6/7 工作通知前缀、turn 8 `ok` `[mem_mxhzmj70ms23]`、turn 9 `ok` `[mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]`、turn 10 工作通知前缀；18 个 boot 可见 id，全程 `degraded=false`。
-- 12-20 V1 定案复核（turn 13；06:11:29Z 重载加载 0.67 后，V1 尚未上线）：首轮 turn 13（06:11:54Z）`ok` → `[mem_mx8j1xqptdgr, mem_mxgdjrtty2ab]`。前者 sem 0.7248 / anchors2 / semantic（相关授权）；后者 sem 0.6770 / anchors2 / topic，tag `git` 只来自 context turn 9「有 git 兜底」，判噪声。定案 V1：`topicMatch` 证据只认当前消息（显式 topic 与 tag 都限当前消息）；context 只用于语义 / 词面 / anchors 等其余部分。模拟后 turn 13 只留 `mem_mx8j1xqptdgr`；补 N37；合成 101/101、真实快照 6/6，既有 100+6 输出 0 差异，turn 8/9 与 12-19 四轮不变。**V1 提交后于 06:56:56Z 随重载生效；仍 shadow，不切 enforce。**
-- 12-20 重载后 turn 18 复核（V1 已生效；07:00:56Z）：`ok` → `[mem_mx5wllrfjrl8, mem_mxlkvm1f3op5]`；两条均 semantic 门、`topicMatch=false`、`currentAnchors=0`，anchors4/2 全来自 context（T14 下午/午我/汇报/追问；T14 下午/家教），判纯 context 噪声。定 R1b：semantic 分支在护栏启用时要求 `currentAnchors>=1`（只按当前消息；guard 全关跳过），全量 anchors/lexical 与其它分支不变；补 N38。回放后 T18 清空，T8/9/13/14 与 12-19 四轮不变；合成 102/102、真实快照 6/6，既有 101+6 输出 0 差异。**仍 shadow；R1b 已提交、待下次重载。**
+- 12-20 新会话截至 12:49（旧代码 shadow 观测）：turn 2 定时记事前缀、turn 3 工作通知前缀、turn 4/5 `no-hit`、turn 6/7 工作通知前缀、turn 8 `ok` `[mem_t89_name_pending]`、turn 9 `ok` `[mem_t89_bili_inventory, mem_t89_work_record, mem_t89_token_attitude]`、turn 10 工作通知前缀；18 个 boot 可见 id，全程 `degraded=false`。
+- 12-20 V1 定案复核（turn 13；06:11:29Z 重载加载 0.67 后，V1 尚未上线）：首轮 turn 13（06:11:54Z）`ok` → `[mem_reload_authorization, mem_git_branch_lesson]`。前者 sem 0.7248 / anchors2 / semantic（相关授权）；后者 sem 0.6770 / anchors2 / topic，tag `git` 只来自 context turn 9「有 git 兜底」，判噪声。定案 V1：`topicMatch` 证据只认当前消息（显式 topic 与 tag 都限当前消息）；context 只用于语义 / 词面 / anchors 等其余部分。模拟后 turn 13 只留 `mem_reload_authorization`；补 N37；合成 101/101、真实快照 6/6，既有 100+6 输出 0 差异，turn 8/9 与 12-19 四轮不变。**V1 提交后于 06:56:56Z 随重载生效；仍 shadow，不切 enforce。**
+- 12-20 重载后 turn 18 复核（V1 已生效；07:00:56Z）：`ok` → `[mem_bili_fish_account_loop, mem_swearing_pact]`；两条均 semantic 门、`topicMatch=false`、`currentAnchors=0`，anchors4/2 全来自 context（T14 下午/午我/汇报/追问；T14 下午/家教），判纯 context 噪声。定 R1b：semantic 分支在护栏启用时要求 `currentAnchors>=1`（只按当前消息；guard 全关跳过），全量 anchors/lexical 与其它分支不变；补 N38。回放后 T18 清空，T8/9/13/14 与 12-19 四轮不变；合成 102/102、真实快照 6/6，既有 101+6 输出 0 差异。**仍 shadow；R1b 已提交、待下次重载。**
 - 12-20 07:01:06.762Z 日志见一条 `session-index` EPERM（rename `.tmp` → `session-index.json`）：与上一轮读取 `session-index.json` 的 tool/result 事件毫秒级重叠（tool/call 07:01:06.746Z / result .766Z），Windows 读者占用使 rename 失败；同型 12-08、12-17、12-18 已有 3 次，属已知老问题。失败写入只留下 `session-index.json.7112.1797750066761.tmp`（其中 recallHistory 已含 turn18），当前索引继续推进，未见状态回退/召回丢失；暂不修。
 
 ### 留言板（2026-12-16）
@@ -164,12 +164,12 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 
 ### 4.6 P2：ADR-0012 shadow 首日残噪（topic 护栏校准；语义残留待下轮）
 
-- 2026-12-19 重载后至 12-19 封存（12-20 早间复盘；`ok` 的 turn 40–43 在本地 12-20 00:48–00:55）：4 轮 `ok` / 6 个 would-inject id，其中 4 条为陈旧/无关噪声（3 条经 topic 低配 tag / anchors=2 边缘语义门放行，含旧会话 boot 可见集为空的那条 core 重复；1 条由前两轮 context 带入相关词后走 topic 门），2 条为弱相关/低价值旧事。**12-20 两轮校准：先由 topic 分支共用护栏并补 N31–N34（98/98、快照 6/6）；再按新会话 turn 8/9 补 N35/N36、把 `topicMatchMinSemantic` 0.65→0.67（100/100、快照 6/6；SP1 0.6934、token 0.6791 保留）；仍 shadow，不切 enforce。** 旧会话回放残留 turn 40 旧 QQ 卡（当前 archived）、turn 42 core（新会话 boot 已含）和一条旧事件语义条目；turn 41 / turn 42 topic / turn 43 / 12-20 turn 8「名字待定」/ turn 9 B站·工作记录·git 教训的命中均不再保留。12-20 新会话截至 12:49 的旧代码观测：turn 8 ok `[mem_mxhzmj70ms23]`、turn 9 ok `[mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]`、turn 10 工作通知前缀；18 个 boot 可见 id，可见集已记录。
-- 12-20 重载后 turn 13 又见 context 的 tag `git` 带入旧教训；定 V1 收窄 `topicMatch` 证据只认当前消息（N37；模拟后只留 `mem_mx8j1xqptdgr`，合成 101/101、快照 6/6，既有 100+6 输出 0 差异，turn 8/9 与 12-19 四轮不变）。V1 于 06:56:56Z 重载生效；turn 18 又见两条纯 context 噪声（`mem_mx5wllrfjrl8` B站鱼群 + `mem_mxlkvm1f3op5` 骂人约定；semantic、全量 anchors 来自 context、`currentAnchors=0`），定 R1b：semantic 护栏启用时至少一个当前消息 anchor，补 N38（回放后 T18 清空，T8/9/13/14 与 12-19 四轮不变；合成 102/102、快照 6/6，既有 101+6 输出 0 差异）。仍 shadow；R1b 代码已实现、待下次重载。
+- 2026-12-19 重载后至 12-19 封存（12-20 早间复盘；`ok` 的 turn 40–43 在本地 12-20 00:48–00:55）：4 轮 `ok` / 6 个 would-inject id，其中 4 条为陈旧/无关噪声（3 条经 topic 低配 tag / anchors=2 边缘语义门放行，含旧会话 boot 可见集为空的那条 core 重复；1 条由前两轮 context 带入相关词后走 topic 门），2 条为弱相关/低价值旧事。**12-20 两轮校准：先由 topic 分支共用护栏并补 N31–N34（98/98、快照 6/6）；再按新会话 turn 8/9 补 N35/N36、把 `topicMatchMinSemantic` 0.65→0.67（100/100、快照 6/6；SP1 0.6934、token 0.6791 保留）；仍 shadow，不切 enforce。** 旧会话回放残留 turn 40 旧 QQ 卡（当前 archived）、turn 42 core（新会话 boot 已含）和一条旧事件语义条目；turn 41 / turn 42 topic / turn 43 / 12-20 turn 8「名字待定」/ turn 9 B站·工作记录·git 教训的命中均不再保留。12-20 新会话截至 12:49 的旧代码观测：turn 8 ok `[mem_t89_name_pending]`、turn 9 ok `[mem_t89_bili_inventory, mem_t89_work_record, mem_t89_token_attitude]`、turn 10 工作通知前缀；18 个 boot 可见 id，可见集已记录。
+- 12-20 重载后 turn 13 又见 context 的 tag `git` 带入旧教训；定 V1 收窄 `topicMatch` 证据只认当前消息（N37；模拟后只留 `mem_reload_authorization`，合成 101/101、快照 6/6，既有 100+6 输出 0 差异，turn 8/9 与 12-19 四轮不变）。V1 于 06:56:56Z 重载生效；turn 18 又见两条纯 context 噪声（`mem_bili_fish_account_loop` B站鱼群 + `mem_swearing_pact` 骂人约定；semantic、全量 anchors 来自 context、`currentAnchors=0`），定 R1b：semantic 护栏启用时至少一个当前消息 anchor，补 N38（回放后 T18 清空，T8/9/13/14 与 12-19 四轮不变；合成 102/102、快照 6/6，既有 101+6 输出 0 差异）。仍 shadow；R1b 代码已实现、待下次重载。
 
 ### 4.7 2026-12-20 运行定案（baseline / writeGate / 性能）
 
-- **Baseline 不重拍**：当前 782 条 vs 迁移时 baseline 776 条；baseline 的 776 个 id 全在。`missing-baseline` 6 条均为迁移后新增——`mem_mxt6oiv3n1uf`、`mem_mxtfagcr93cs`、`worklog:2026-12-18`（12-19 早间 / 日终前），`mem_mxuumbrz24um`、`mem_mxuunlqnpz1n`、`worklog:2026-12-19`（12-19 日终，12-20 凌晨补齐）。另 46 条时间戳变化（43 个 id：`updatedAt` 43、`lastConfirmedAt` 3）均晚于 baseline，属迁移后正常业务；`validate` 是迁移时一次性对账，不作常规体检。已只读核对，不重拍 baseline、不写数据。
+- **Baseline 不重拍**：当前 782 条 vs 迁移时 baseline 776 条；baseline 的 776 个 id 全在。`missing-baseline` 6 条均为迁移后新增——`mem_<新增1>`、`mem_<新增2>`、`worklog:2026-12-18`（12-19 早间 / 日终前），`mem_<新增3>`、`mem_<新增4>`、`worklog:2026-12-19`（12-19 日终，12-20 凌晨补齐）。另 46 条时间戳变化（43 个 id：`updatedAt` 43、`lastConfirmedAt` 3）均晚于 baseline，属迁移后正常业务；`validate` 是迁移时一次性对账，不作常规体检。已只读核对，不重拍 baseline、不写数据。
 - **WriteGate shadow 继续**：audit `changes.jsonl` 中 shadow 记录 21 条，全部为 metadata-only（`similarityGate="skipped:metadata-only"`、`candidates=0`）；正文变更 `update` / `supersede` 进入 shadow 门禁的记录 0 条，`wouldReject` 0 条。当前无样本可评估误拒率，继续 shadow，待真实正文变更样本再考虑 enforce。
 - **性能实测（2026-12-20，临时副本）**：条件为当前 782 条、498 条 active core+active、真实 bge-small-zh-v1.5、Node v26.13.0、配置 shadow。recall 预热 p50 40.50ms / p95 44.00ms（4 query × 10 次，max 47.56ms），冷首调 351.39ms（decision=ok、degraded=false），预热 p95 ≤120ms 目标达标且冷调用在 600ms 硬超时内；boot 预热 p95 16.98–20.04ms（两次运行，p50 16.05–17.48ms），冷首调 38.40–50.13ms（独立 fresh-process 为 50.13ms）。**boot 冷启动未达 <20ms 目标**；开机包一天一次，暂不优化，保留实测记录。详见 ADR-0012「性能与延迟」。
 
@@ -225,7 +225,7 @@ Get-ChildItem $env:USERPROFILE\.dsh\onefish-data\state\memory-runs -Filter *.md
 验证记忆整理改动（不触发真实日终、不碰真实数据，全部用临时 home）：
 
 ```powershell
-cd <USERPROFILE>\.dsh\OneFish\package\onefish-core
+cd $env:USERPROFILE\.dsh\OneFish\package\onefish-core
 node test/memory-organizer.test.mjs       # 提示词/输入过滤分页/删除硬规则/假会话编排
 node test/memory-organizer-mcp.test.mjs   # memory profile 工具名单/memory_day_read/删除额度
 node test/memory-tool-guard.test.mjs      # 运行时工具面白名单/按 agent scope 取工具清单/core+work 不受影响
@@ -259,7 +259,7 @@ for (const line of text.split('\n')) {
   if (kind.startsWith('onefish-')) counts[kind] = (counts[kind] || 0) + 1;
 }
 console.log(counts);
-" "<USERPROFILE>\.dsh\sessions\<workspace-slug>\session-<id>\session.v4.jsonl.zstd"
+" "$env:USERPROFILE\.dsh\sessions\<workspace-slug>\session-<id>\session.v4.jsonl.zstd"
 ```
 
 > 注意：`http://127.0.0.1:<port>/dsh-onefish-core/api/*` 需要 DSH 的登录态，`curl` 会 401；验证接口用设置页或直接调 Core。

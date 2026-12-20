@@ -35,8 +35,8 @@ HANDOFF 记的是主线决策，不记流水。今天改了什么、哪个 commi
   "day": "2026-12-05",                    // 逻辑日（rolloverHour 之后算次日，见 session.js:41-43）
   "project": {
     "name": "OneFish",                    // git 仓库名 / 目录名
-    "root": "<USERPROFILE>\\.dsh\\OneFish", // git rev-parse --show-toplevel
-    "cwd": "<USERPROFILE>\\.dsh\\OneFish"   // worker 的 item.cwd
+    "root": "<仓库根>", // git rev-parse --show-toplevel
+    "cwd": "<仓库根>"   // worker 的 item.cwd
   },
   "sessionId": "session-…",               // worker 会话 id
   "turn": 3,                              // event.data.turn
