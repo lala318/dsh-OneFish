@@ -1,4 +1,4 @@
-# OneFish 交接说明（2026-12-17）
+# OneFish 交接说明（2026-12-17；2026-12-20 补记 ADR-0012）
 
 > 给下一个接手的人或模型：先读这一页，再动代码。所有结论都在这台机器上验证过。
 
@@ -51,13 +51,25 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - MCP 条目（挂在 `onefish-core` preset 的 `plugins` 里，profile 顶层已无 MCP 段）：`onefish-core`、`onefish-bili`、`onefish-self-reminder`（自定义 web-search MCP 已删除）；worker 与 memory preset 都不挂这三条。
 - QQ：组件 bundle `disabled: true`，MCP 已移除，状态文件仅留档。
 
+### 记忆召回重做（ADR-0012；2026-12-19 上线 shadow，2026-12-20 核查）
+
+- 2026-12-19 阶段 0–3 已实现并随 18:40 重载上线；阶段 4 的稳定化 / 后续上下文压缩信号待补（12-20 已有首轮性能实测，见 §4.7）；真实 `config.json` 的 `recall.mode` 与 `memory.writeGate.updateSupersede` 均显式保持 `shadow`，未切 `enforce`（代码目标默认仍是 `enforce`）。
+- 开机包记忆改为单个【长期记忆】块（core + active 单池，`bootMemory.maxItems=22` / `maxChars=2700`，缺 `halfLifeDays` 时 retention=1 标 fallback，整条预算）；`session-index` 记录 `bootPackMemoryIds` / `bootPackMemoryDropped`；整包总预算 `bootMaxChars=6000`，超出先丢低 standing 记忆再走非记忆块降级。
+- 每轮召回由共享 `memory.retrieve` 选候选，证据门默认：`semanticMinCos=0.72`、双通道 `0.55` + `lexical 0.55`、topic `topicMatchMinSemantic=0.67` + `topicMatchTagMaxShare=0.05`、语义 / topic 共用护栏 `semanticGuardMinAnchors=2` 或 `semanticGuardMinLexical=0.15`、降级 lexical-only `0.65` + anchors≥2；单轮 `topK=3` / `maxChars=600` / `maxItemChars=1200`，可见集 = `bootPackMemoryIds` + 12 轮冷却；query = 当前消息 + 最近 2 条用户原话（context ≤300 字、总长 ≤800 字，超限保留最新；注入前缀不参与、不进 `recentUserTexts`），硬超时 600ms。输出 `【记忆召回】` + `- [kind] 完整正文`；线上 shadow 只写诊断、不注入。
+- 主会话新增只读 `memory_preflight`（add / update / supersede 的 gate / topic / related，正文完整）；`memory_list` 增加 `topic` / `topicCategory` / `ids` 过滤，默认仍 active + dormant；`onefish-memory` 工具面仍是 8 个白名单。update / supersede 正文变更与 add 共用 `memory.similarity.*`、relation 三分；target 排除，迁移 / 系统 / merge 豁免，只改元数据不触发；线上门禁仍 shadow。
+- 12-19 日终：`status=consolidated`、`attempts=1`、`summaryAt=1797711319232` / `workMemoryAt=1797711402167` / `consolidatedAt=1797711405036` 均非 0、`lastError=""`；`worklog:2026-12-19` 唯一 active、含 5 条结论。3 条未修正 rejected op 留在 `state/memory-runs/2026-12-19.pending.jsonl`（均为清单校验拒绝，无非法写入；玩闹已由另一条新增记录，旧关系合并与「主动追问」偏好续期未生效）。
+- 12-20 首个新会话 boot 已验证：`bootPackStatus=injected`、`bootPackChars=5807`、18 个 `bootPackMemoryIds`（含 `mem_mwcbtwbv0jwn`）、`bootPackMemoryDropped=234` 全因 `maxChars`；单个【长期记忆】块、无旧【核心记忆】/【主动记忆】、无「已截断」，18 条正文均完整（2 条内部换行按单行渲染折成空格），在 6000 字总预算内。12-19 旧会话已封存归档。
+- 12-19 shadow 首日（重载后 turn 29–48）复盘：20 条决策 = `no-hit` 11 / `ok` 4（turn 40–43，本地 12-20 00:48–00:55）/ `prefix` 3 / `short` 1 / `social` 1；全程 `degraded=false`、无 timeout/error。4 个 `ok` 轮共 6 个 would-inject id，其中 4 条为陈旧/无关噪声，另 2 条为弱相关/低价值旧事。
+- 2026-12-20 两轮校准后的最终状态：topic 分支与纯语义共用护栏，`topicMatchMinSemantic=0.67`、`topicMatchTagMaxShare=0.05`；补 N31–N36。第一轮 N31–N34 消掉低证据 topic / context 噪声，第二轮 N35/N36 按新会话 turn 8/9 的「待定」、B站存货、工作记录设计决策、git 教训校准到 0.67；合成 100/100、真实快照 6/6，SP1 0.6934 与 token 0.6791 保留，turn 8 不再选名字待定、turn 9 只留 token 态度。旧会话回放残留 turn 40 旧 QQ 卡（当前 archived）、turn 42 core（旧会话 `visibleIds=[]`，12-20 boot ids 已含）和一条旧事件语义条目。**仍 shadow，不切 enforce。**
+- 12-20 新会话截至 12:49（旧代码 shadow 观测）：turn 2 定时记事前缀、turn 3 工作通知前缀、turn 4/5 `no-hit`、turn 6/7 工作通知前缀、turn 8 `ok` `[mem_mxhzmj70ms23]`、turn 9 `ok` `[mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]`、turn 10 工作通知前缀；18 个 boot 可见 id，全程 `degraded=false`。turn 8/9 的实际注入候选会在下次重载后的新会话按 0.67 逻辑复测。
+
 ### 留言板（2026-12-16）
 
 - 定位：日会话里「我」自己的草稿区，只写昨天没说完的话、答应过的事、今天打算碰的话题；**不是记忆/待办/提醒**，不进检索、遗忘曲线、日终整理。
 - 数据位置：当前角色 `<数据根>/characters/<角色id>/board.txt`（无当前角色时放 `<数据根>/board.txt`）；UTF-8 纯文本，整块文件就是全文，不分条目、不保存 id/day/createdAt。
 - 工具：`mcp__onefish-core__board_read`（返回 `text` / `used` / `limit`）与 `mcp__onefish-core__board_write`（整块覆盖，写空串清空）（`lib/mcp-core.mjs`；worker 的 MCP 已摘，只有 core 会话能用）。
 - 上限：整块 400 字，按码点计（含内部换行）。写入前 CRLF 归一成 LF、去掉首尾空白，内部内容原样保留；超过 400 字直接报错（带当前字数和上限），不自动截断、不落盘。不自动加日期、不自动过期。
-- 开机包：【时间】之后、【核心记忆】之前，格式为 `【留言板】\n<原文照搬，保留内部换行>`；空板不出段；整段兜底 420 字，异常超长截断加 `…`；【使用方式】里有一行工具提示。测试见 `test/board.test.mjs`。
+- 开机包：【时间】之后、【长期记忆】之前，格式为 `【留言板】\n<原文照搬，保留内部换行>`；空板不出段；整段兜底 420 字，异常超长截断加 `…`；【使用方式】里有一行工具提示。测试见 `test/board.test.mjs`。
 
 ### 日终记忆整理分身（2026-12-16）
 
@@ -144,8 +156,18 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **模型选择（已实现 2026-12-05；2026-12-17 核对 `state/work-sessions.json` 有 quick 7 / deep 21 条真实 worker 记到不同 model/provider/reasoningEffort）**：`work_start` 新增 `model` / `provider` / `reasoningEffort` 三个可选参数；档位配在 `config.work.models`（默认 `quick` = `opencode-go/glm-5.3-flash` / `low`，`deep` = `opencode-go/deepseek-v4.1-flash` / `max`），`config.work.defaultModel` 为空则跟随全局默认。**不使用 `sessionController.selectModel`**：它在写会话之外还会把选择持久化成全局默认（`dsh-api-session-controller/src/commands.ts:180-184` → `dsh-agent-default-model` 的 `saveSelection` → `config-editor` 写 `profileContext.patchPath` 里 `agent-default-model` 那一行），一次轻活的选择会连带改掉之后所有会话的默认模型。改用 `agents.get(id).model.select()`：只 append 一条会话级 `model/selection`，不碰 profile；代价是它不做校验（`dsh-agent/src/runtime-types.ts:63-71` 写明由调用方负责可用性与能力校验），因此在 `sc.create()` 之前先用 `ctx.llm` 校验 provider/model/effort，非法请求不建会话、不建目录。选模型发生在 `create` 之后、`prompt` 之前；`select` 失败不影响任务，只记日志、返回值写明「未生效」、状态按默认记录。
 - **工作记录（已实现 2026-12-06，单测覆盖）**：设计见 `docs/adr/0010-work-log-and-split-summary.md`。明细落 `<数据根>/work/log/<day>.jsonl`（append-only；规则在 `lib/core/domain/work-log.js`，读写在 `lib/core/adapters/fs/work-log.js`），日终工作摘要写同目录 `<day>.summary.md`；`work_log` / `work_log_note` 只对 `onefish-core` 可见。
 - **日终顺序（已实现 2026-12-06；2026-12-16 起记忆整理一步改为分身会话）**：分类（`application/classify.js`）→ 记忆维护 → 记忆整理（`onefish-memory` 会话，只吃 `state/memory-runs/<day>.input.jsonl` 的日常原文，等 turn/end 后存 `<day>.md`）→ 双段摘要（一次调用，先写工作摘要后写日常）→ 结论提炼（`application/work-conclusions.js`，completion 通道的第 3 次调用）→ 写 `worklog:<day>` 一条 active 记忆（3–5 条结论、「；」连接、≤400 字；提炼失败/输出不合格降级为工作摘要规则压缩 200 字、不 pending）。条目写失败只让当天 `pending`，下次重跑不重写摘要、只补条目（索引 `workMemoryAt` 记账）。completion 通道仍有工作记录 3 次调用、无记录 2 次，另加一次记忆整理分身会话。
-- **开机包（已实现 2026-12-06）**：【昨天】之后加一段 `【近期工作】`：最近 7 天（含昨天、昨天在最上）有记录的天一天一行 `MM-DD · N 个 worker（done a / failed b / stopped c[，+ manual m]）· 最后：<标题>`；最多 7 行，整段含标题 ≤250 字，超长从最旧的行砍、只剩一行仍超长则截断加「…」；数据只读 `<day>.jsonl`。`N` 按 `sessionId` 归并（同一 worker 多 turn 只算一个，状态/标题取最新 turn），`source=manual` 或无 `sessionId` 的记录单列 `+ manual m`、不进三个桶；无记录不 push。主动记忆块跳过 `meta.worklog === true` 的条目（`activeBlock`），该条目仍进 list / `memory_search` / 每轮召回。
+- **开机包（已实现 2026-12-06）**：【昨天】之后加一段 `【近期工作】`：最近 7 天（含昨天、昨天在最上）有记录的天一天一行 `MM-DD · N 个 worker（done a / failed b / stopped c[，+ manual m]）· 最后：<标题>`；最多 7 行，整段含标题 ≤250 字，超长从最旧的行砍、只剩一行仍超长则截断加「…」；数据只读 `<day>.jsonl`。`N` 按 `sessionId` 归并（同一 worker 多 turn 只算一个，状态/标题取最新 turn），`source=manual` 或无 `sessionId` 的记录单列 `+ manual m`、不进三个桶；无记录不 push。开机包记忆单池跳过 `meta.worklog === true` / `worklog:<day>` 的条目（旧 `activeBlock` 已由单块【长期记忆】取代；boot 按条目身份排除），该条目仍进 list / `memory_search` / 每轮召回。
 - **已验证（2026-12-17）**：真实日终在 DSH 重启后自动重试完成（2026-12-16：分类 177 条→日常 144 / 工作 33、`memory-organize-2026-12-16` 会话、`state/memory-runs/2026-12-16.md`、`session-index` `consolidated`/`attempts=3`）。12-17 05:53 的开机包也已整段注入（5535 字，含【留言板】【昨天 2026-12-16】【近期工作】【主动记忆】）。跨角色查历史目前仍只有 `work_log` 工具，没有 UI；分域与结论质量仍需人工抽检。
+
+### 4.6 P2：ADR-0012 shadow 首日残噪（topic 护栏校准；语义残留待下轮）
+
+- 2026-12-19 重载后至 12-19 封存（12-20 早间复盘；`ok` 的 turn 40–43 在本地 12-20 00:48–00:55）：4 轮 `ok` / 6 个 would-inject id，其中 4 条为陈旧/无关噪声（3 条经 topic 低配 tag / anchors=2 边缘语义门放行，含旧会话 boot 可见集为空的那条 core 重复；1 条由前两轮 context 带入相关词后走 topic 门），2 条为弱相关/低价值旧事。**12-20 两轮校准：先由 topic 分支共用护栏并补 N31–N34（98/98、快照 6/6）；再按新会话 turn 8/9 补 N35/N36、把 `topicMatchMinSemantic` 0.65→0.67（100/100、快照 6/6；SP1 0.6934、token 0.6791 保留）；仍 shadow，不切 enforce。** 旧会话回放残留 turn 40 旧 QQ 卡（当前 archived）、turn 42 core（新会话 boot 已含）和一条旧事件语义条目；turn 41 / turn 42 topic / turn 43 / 12-20 turn 8「名字待定」/ turn 9 B站·工作记录·git 教训的命中均不再保留。12-20 新会话截至 12:49 的旧代码观测：turn 8 ok `[mem_mxhzmj70ms23]`、turn 9 ok `[mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]`、turn 10 工作通知前缀；18 个 boot 可见 id，可见集已记录。
+
+### 4.7 2026-12-20 运行定案（baseline / writeGate / 性能）
+
+- **Baseline 不重拍**：当前 782 条 vs 迁移时 baseline 776 条；baseline 的 776 个 id 全在。`missing-baseline` 6 条均为迁移后新增——`mem_mxt6oiv3n1uf`、`mem_mxtfagcr93cs`、`worklog:2026-12-18`（12-19 早间 / 日终前），`mem_mxuumbrz24um`、`mem_mxuunlqnpz1n`、`worklog:2026-12-19`（12-19 日终，12-20 凌晨补齐）。另 46 条时间戳变化（43 个 id：`updatedAt` 43、`lastConfirmedAt` 3）均晚于 baseline，属迁移后正常业务；`validate` 是迁移时一次性对账，不作常规体检。已只读核对，不重拍 baseline、不写数据。
+- **WriteGate shadow 继续**：audit `changes.jsonl` 中 shadow 记录 21 条，全部为 metadata-only（`similarityGate="skipped:metadata-only"`、`candidates=0`）；正文变更 `update` / `supersede` 进入 shadow 门禁的记录 0 条，`wouldReject` 0 条。当前无样本可评估误拒率，继续 shadow，待真实正文变更样本再考虑 enforce。
+- **性能实测（2026-12-20，临时副本）**：条件为当前 782 条、498 条 active core+active、真实 bge-small-zh-v1.5、Node v26.13.0、配置 shadow。recall 预热 p50 40.50ms / p95 44.00ms（4 query × 10 次，max 47.56ms），冷首调 351.39ms（decision=ok、degraded=false），预热 p95 ≤120ms 目标达标且冷调用在 600ms 硬超时内；boot 预热 p95 16.98–20.04ms（两次运行，p50 16.05–17.48ms），冷首调 38.40–50.13ms（独立 fresh-process 为 50.13ms）。**boot 冷启动未达 <20ms 目标**；开机包一天一次，暂不优化，保留实测记录。详见 ADR-0012「性能与延迟」。
 
 ## 5. 不要踩的坑
 
@@ -164,7 +186,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 13. **`space` 不参与注入过滤**：往记忆里写非 `master` 空间的条目，只要 `tier` 是 `core`/`active`，照样进开机包和每轮召回。要隔离得改读路径，别指望 `space` 字段。
 14. **MCP 迁移已完成**：三条 MCP 已挂在 `onefish-core` preset 的 `plugins` 里（commit `53256f4`），profile 顶层不再有 MCP 段；worker 不再继承，`standard` 也不再获得这三条。`work-sessions.js` 的 `restrict` 保留作存量会话/旧配置回流兜底；别把 MCP 挂回 profile 顶层。preset 挂载失败是终态，改 preset 前仍先看 `docs/mcp-preset-isolation.md` 的风险说明。
 15. **日终整理器只吃日常集合**：`consolidateDay` 按分类结果（逐条 id / `dailyIds`）过滤 events；2026-12-16 起整理器换成 `onefish-memory` 分身，素材写成 `state/memory-runs/<day>.input.jsonl`（只写日常、过滤 onefish-* 注入），提示词也写死只整理日常。工作对话与 `work/log/<day>.jsonl` 都不进整理器；`memory_day_read` 只读这个输入文件，**没有 archive 回退**。分类单块最多尝试 3 次：只漏条只补问缺的、结构错误带原因重问整块，3 次仍失败才让整理分身与摘要一起跳过并 `pending`；日志进 `plugin.log`。改分域或整理器输入时别把工作集合漏回去（`test/day-worklog-memory.test.mjs` / `test/memory-organizer.test.mjs` 有断言）。
-16. **`worklog:<day>` 是系统条目**：日终写入（`domain/worklog-memory.js`），id 固定、同 id 写入即替换；正文优先用结论提炼的 3–5 条结论（「；」连接、≤400 字），提炼失败/不合格才降级成工作摘要规则压缩 200 字。`activeBlock()` 跳过 `meta.worklog === true`，但它仍进 list / `memory_search` / 每轮召回。整理器对 `worklog:` 前缀只读：`validateConsolidateOps` 拒绝、`applyConsolidateOps` 与 `memory.applyConsolidation` 跳过（`worklog-entry-readonly`）。写记忆时别把 `meta` 丢了，否则结论清单会重新挤进【主动记忆】。
+16. **`worklog:<day>` 是系统条目**：日终写入（`domain/worklog-memory.js`），id 固定、同 id 写入即替换；正文优先用结论提炼的 3–5 条结论（「；」连接、≤400 字），提炼失败/不合格才降级成工作摘要规则压缩 200 字。开机包记忆单池跳过 `meta.worklog === true` / `worklog:<day>`（旧 `activeBlock()` 已由【长期记忆】单池取代），但它仍进 list / `memory_search` / 每轮召回。整理器对 `worklog:` 前缀只读：`validateConsolidateOps` 拒绝、`applyConsolidateOps` 与 `memory.applyConsolidation` 跳过（`worklog-entry-readonly`）。写记忆时别把 `meta` 丢了，否则结论清单会重新挤进【长期记忆】。
 17. **开机包【近期工作】只读 jsonl 明细**：不要改成读 `<day>.summary.md`（会撑掉 250 字和 `bootMaxChars` 预算），也不读 `worklog:` 记忆条目，更不要按 `state/work-sessions.json` 统计（有 60 条裁剪）。段落由 `application/boot-pack.js` 的 `recentWorkSection` 生成：最近 7 天（含昨天，昨天在最上）有记录的天各一行、最多 7 行、整段含标题 ≤250 字，超长从最旧的行砍、只剩一行仍超长才截断加「…」；无记录不 push。**计数按 `sessionId` 归并**：一条记录只是一个 worker 的一个 turn，同一 worker 多轮不能重复计数；`source=manual` / 无 `sessionId` 单列 `+ manual m`，不进 done/failed/stopped。
 18. **结论提炼是 completion 通道的第 3 次调用**：位置在双段摘要写成功之后、写 `worklog:<day>` 条目之前（`application/work-conclusions.js`，`complete` 通道与分类/摘要共用；与记忆整理分身会话是两条线）。输出必须 3–5 条、每条 ≤60 字；解析或调用失败**只降级**成规则压缩，不能进 `failures`、不能让当天 `pending`（`test/work-conclusions.test.mjs` 有断言）。别把它挪到摘要之前或并进摘要调用：摘要失败语义必须保持 `pending`，无工作记录的天不跑这次调用（completion 调用次数：有记录 3 / 无记录 2）。
 19. **记忆整理分身工具面是双保险**：preset YAML 只挂 `persona` + `mcp-onefish-memory`，运行时 `lib/memory-tool-guard.js` 还会按白名单只保留 8 个 `mcp__onefish-memory__*` 工具，摘掉包括 DSH 自动注入的 `list_mcp_resources` 在内的所有非白名单工具。该 guard 只认 `onefish-memory`，不要扩展到 `onefish-core` / `onefish-work`；它和 `work-sessions.js` 的 worker MCP 隔离各自独立记账、各自重入 guard。`memory-tool-guard.test.mjs` 覆盖只留 8 个、core/work/standard 不受影响、增量补摘、重入与回滚。

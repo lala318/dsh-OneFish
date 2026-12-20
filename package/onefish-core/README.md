@@ -6,7 +6,7 @@
 
 - 顶层 DSH 插件宿主：`onefish-core`（OneFish profile 中唯一的顶层 bundle）
 - 内部子组件：Core 从 `components/*/lib/index.js` 装载B站与自用定时记事，并注册到 Core component registry；它们不是独立DSH bundle
-- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / board_read / board_write / idle_* / persona_get / session_get）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集 8 个（含 `memory_day_read`）
+- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / board_read / board_write / idle_* / persona_get / session_get；主会话另有只读 `memory_preflight`）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集 8 个（含 `memory_day_read`，不含 preflight）
 - B站与定时记事的 MCP 客户端也挂在 `onefish-core` preset 里；这不等于组件包进入 profile bundles
 - agent preset：`onefish-core`（对话/记忆/频道/编排）、`onefish-work`（执行：读写文件、命令、后台任务、完整 web）与 `onefish-memory`（日终记忆整理分身；新 preset 需重启/重载 DSH 才认）
 - 工作会话工具：`session_list`、`work_start`、`work_send`、`work_status`、`work_read`、`work_stop`（只对 `onefish-core` preset 可见）
@@ -86,7 +86,7 @@ npm run doctor -- --init   # 顺手补人格卡和 config.json
 | 概览 | 数据目录 / 人格 / 会话 / 记忆层级 / 已登记组件；没配好时顶部出现「一键初始化」 |
 | 人格 | 切换角色、新建角色；编辑并保存人格卡（下一轮生效），有未保存改动提示 |
 | 记忆 | 按内容/层级搜索、写入、软删除、手动跑一次维护 |
-| 配置 | 基础、开机包与人格上限、整理与时间戳、每轮召回、向量模型；保存后逐项列出被修正的字段 |
+| 配置 | 基础、开机包与人格上限、整理与时间戳、每轮召回（含语义阈值 / 语义-topic 共用护栏 / tag 频率上限）、向量模型；保存后逐项列出被修正的字段 |
 | 空闲钟 | 启用、最小空闲、概率尺度/形状、冷却、检查间隔；预览 prompt、立即触发 |
 | 会话 | 预览开机包、新建今日会话、按日期整理、让会话退役 |
 | 组件 | 已登记组件的状态 / 版本 / 能力 / 启动错误（只读，启停归 DSH 加载流程） |
@@ -121,7 +121,7 @@ POST /dsh-onefish-core/api/characters/switch  # { id } 只改当前角色
 - 记忆整理：日终写 `state/memory-runs/<day>.input.jsonl`（只含日常原文）给 `onefish-memory` 分身读，结束时的小结存 `state/memory-runs/<day>.md`；旧的 JSON ops 通道保留但不再接日终路径。
 - 空闲钟状态：`~/.dsh/onefish-data/state/idle-clock.json`。
 - 工作会话登记：`~/.dsh/onefish-data/state/work-sessions.json`（归属、状态、最后通知的 turn）。
-- 日会话索引：`~/.dsh/onefish-data/state/session-index.json`（只存 day → sessionId，不存消息）。
+- 日会话索引：`~/.dsh/onefish-data/state/session-index.json`（不存消息正文；含 `bootPackMemoryIds` / `bootPackMemoryDropped` / `recallHistory` 等诊断）。
 - 全量档案：`~/.dsh/onefish-data/archive/days/YYYY-MM-DD.jsonl`。
 - 日摘要：`~/.dsh/onefish-data/archive/digests/YYYY-MM-DD.md`。
 
@@ -162,7 +162,7 @@ MCP：`idle_status`、`idle_preview`。
 
 ## 记忆维护
 
-- **遗忘曲线**：按重要度、使用次数、层级计算 stability / retention；low-retention active 记忆在主动注入时被跳过。
+- **遗忘曲线**：按重要度、使用次数、层级计算 stability / retention；retention 进入开机包 / 召回共用的 standing 排序（不再有独立 active 注入硬跳过）。
 - **语义向量**：默认加载 `~/.dsh/cache/onefish/runtime/onnx-embed/model` 的 bge-small-zh-v1.5；`memory_search` 做 lexical + cosine 混合检索。模型/onnxruntime 不可用时自动回退本地 hash，并写入索引 model 标记。
 - **夜间模型整理（2026-12-16 起）**：日终 consolidation 后，Core 开一个 `onefish-memory` preset 的独立 DSH 会话，让「记忆整理分身」用 `memory_day_read` 读当天日常原文、用 `memory_search` / `memory_list` 查旧记忆，自己 `memory_add` / `memory_update` / `memory_supersede` / `memory_delete`。分身只能软删 active / knowledge（core 需主人批准）、每天最多 5 条；旧 JSON ops 通道仅保留手动入口。
 - **对话分域与真实日终（2026-12-17）**：分域失败时单块最多重试 3 次——只漏条时只补问遗漏 id，结构错误带原因重问整块，3 次仍失败才当天 `pending`；重试/终止日志写 `plugin.log`。2026-12-16 真实日终在 DSH 重启后自动重试成功：177 条→日常 144 / 工作 33，3 块；`memory-organize-2026-12-16` 会话创建，`session-index` 为 `consolidated` / `attempts=3`。
@@ -182,6 +182,59 @@ embedding 配置：
 
 模型目录需要 `model.onnx`、`vocab.txt`、`tokenizer_config.json`；runtime 目录需要可用的 `onnxruntime-node`。未配置时按默认路径自动查找，仍失败则回退 hash。
 
+## 记忆召回与开机包（ADR-0012）
+
+2026-12-19 已实现阶段 0–3 并上线 shadow；2026-12-20 topic 分支纳入同口径证据护栏，并将 topic 语义下限校准到 0.67（N31–N36）；阶段 4 的稳定化待补。当前线上 `recall.mode=shadow`、`memory.writeGate.updateSupersede=shadow`，未切 enforce（代码目标默认是 enforce）。
+
+- **开机包**：core + active 合并成单个【长期记忆】块（不再有【核心记忆】/【主动记忆】），共用 standing 与单一预算 `bootMemory.maxItems=22` / `maxChars=2700`；整包总预算仍 `bootMaxChars=6000`，超出先按 standing 丢低分记忆，再走非记忆块降级。`session-index` 记录 `bootPackMemoryIds` 与 `bootPackMemoryDropped`（2026-12-20 首个新会话实测 18 条 / 5807 字，234 条按 `maxChars` 丢弃，18 条正文完整、无旧块、无截断）。
+- **每轮召回**：共享 `memory.retrieve` 选候选；query 只含当前消息 + 最近 2 条用户原话（context ≤300 字、总长 ≤800 字，超限保留最新；注入前缀不进 query / `recentUserTexts`）。默认证据门 `semanticMinCos=0.72`、双通道 `dualChannelSemanticMinCos=0.55` + `lexicalMinScore=0.55`、topic `topicMatchMinSemantic=0.67` + `topicMatchTagMaxShare=0.05`、语义 / topic 共用护栏 `semanticGuardMinAnchors=2` 或 `semanticGuardMinLexical=0.15`、降级 lexical-only `lexicalOnlyMinScore=0.65` + anchors≥2。`topK=3` / `maxChars=600` / `maxItemChars=1200`；可见集 = boot ids + 12 轮冷却；硬超时 600ms；输出【记忆召回】+ `- [kind] 完整正文`。当前 shadow 只写诊断、不注入。
+- **写入候选**：主会话只读 `memory_preflight`（add / update / supersede 的 gate / topic / related，正文完整；仅提示，不强制门禁）；`memory_list` 增加 `topic` / `topicCategory` / `ids` 过滤（省略 `status` 仍返回 active + dormant）；`memory_update` / `memory_supersede` 接受 `relation` / `relations`。update / supersede 正文变更与 add 共用 `memory.similarity.*` 与 relation 三分；target 排除，迁移 / 系统 / merge 豁免，只改元数据不触发；`memory.writeGate.updateSupersede` 当前 shadow。
+- **12-20 运行定案**：不重拍迁移 baseline（当前 782 条 / baseline 776；missing-baseline 6 条均为迁移后新增，46 条时间戳变化 / 43 个 id 属正常业务；`validate` 只作迁移时一次性对账）；writeGate 暂无正文变更 shadow 样本，继续 shadow；性能实测 recall 预热 p50/p95 40.5/44ms、冷首调 351ms，boot 预热 p95 17–20ms、冷首调 38–50ms（冷未达 <20ms 目标；一天一次，暂不优化）。详见 ADR-0011/0012 与 HANDOFF §4.7。
+- **12-19 shadow 首日观察与 12-20 校准**：重载后至封存 turn 29–48 共 20 条决策 = no-hit 11 / ok 4（turn 40–43，本地 12-20 00:48–00:55）/ prefix 3 / short 1 / social 1；4 个 ok 轮共 6 个 would-inject id，其中 4 条为陈旧/无关噪声，2 条为弱相关/低价值旧事。12-20 第一轮先把 topic 分支纳入同口径证据护栏并补 N31–N34（合成 98/98、真实快照 6/6）；第二轮按新会话 turn 8/9 复核补 N35/N36，把 `topicMatchMinSemantic` 0.65→0.67（合成 100/100、真实快照 6/6），SP1 0.6934 与 token 0.6791 保留，turn 8「名字待定」、turn 9 B站存货 / 工作记录设计决策 / git 教训不选。旧会话回放残留 turn 40 旧卡、turn 42 core 与一条旧事件语义；仍 shadow。12-20 新会话截至 12:49（旧代码观测）：turn 8 ok `[mem_mxhzmj70ms23]`、turn 9 ok `[mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]`、turn 10 工作通知前缀；18 个 boot 可见 id 已记录。
+
+关键默认配置（节选；未列出的键保持代码默认）：
+
+```json
+{
+  "recall": {
+    "mode": "enforce",
+    "topK": 3,
+    "maxChars": 600,
+    "maxItemChars": 1200,
+    "timeoutMs": 600,
+    "maxQueryChars": 800,
+    "contextTurns": 2,
+    "contextMaxChars": 300,
+    "semanticMinCos": 0.72,
+    "dualChannelSemanticMinCos": 0.55,
+    "lexicalMinScore": 0.55,
+    "topicMatchMinSemantic": 0.67,
+    "topicMatchTagMaxShare": 0.05,
+    "semanticGuardMinAnchors": 2,
+    "semanticGuardMinLexical": 0.15,
+    "lexicalOnlyMinScore": 0.65,
+    "skipPrefixes": ["【空闲】", "【开机包】", "【记忆召回】"]
+  },
+  "bootMemory": {
+    "enabled": true,
+    "maxItems": 22,
+    "maxChars": 2700,
+    "topicDedupe": true
+  },
+  "memory": {
+    "writeGate": { "updateSupersede": "enforce" }
+  }
+}
+```
+
+2026-12-20 线上实际覆盖（`onefish-data/config.json`，继续 shadow）：
+
+```json
+{
+  "recall": { "mode": "shadow" },
+  "memory": { "writeGate": { "updateSupersede": "shadow" } }
+}
+```
 
 ## 工作会话
 
@@ -225,7 +278,7 @@ DSH 拥有消息历史、上下文和会话 UI；Core 只管理日会话：
 - 逻辑日默认 **04:00**（可在 `core/config.json` 改 `rolloverHour`）；
 - 日会话放在专用 DSH workspace：默认标题 `onefish`，路径 `~/.dsh/OneFish`；
 - 当天首次需要会话时创建 `onefish-core` preset 的 DSH session；
-- 创建后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 作为 user 消息前置注入（不额外产生 turn）：留言板（若有）、core 全量记忆、人格卡、active 记忆、昨日摘要、近期工作、近期档案、DSH 使用说明；
+- 创建后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 作为 user 消息前置注入（不额外产生 turn）：留言板（若有）、单个【长期记忆】（core + active 单池）、人格卡、昨日摘要、近期工作、近期档案、DSH 使用说明；
 - 设置页可预览开机包；接口 `GET /dsh-onefish-core/api/session/bootpack`；
 - 换日后封存旧会话，并异步整理进全量档案；
 - 整理顺序：写档案 → 分域 → 记忆维护 → 记忆整理（`onefish-memory` 分身，只吃日常）→ 双段摘要 → 工作结论 → `worklog:<day>`；每步单独记账，全部成功才标记 `consolidated`；
