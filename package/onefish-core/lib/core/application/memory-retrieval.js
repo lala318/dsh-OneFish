@@ -515,7 +515,9 @@ export function createRetrievalEngine({
       const tokens = docTokens.get(row.id) || new Set();
       const lexical = idfLexicalScore(qTokens, tokens, idf);
       const semantic = degraded ? 0 : (semanticById.get(row.id) ?? 0);
-      const topicMatch = topicMatchesQuery(query, row, { ignoredTags: topicIgnoredTags });
+      // V1（2026-12-20）：topicMatch 证据只认当前消息（显式 topic 与 tag 都限于当前消息）；
+      // context 只通过 query 用于 semantic / lexical / anchors 等其余部分。
+      const topicMatch = topicMatchesQuery(text, row, { ignoredTags: topicIgnoredTags });
       const anchors = contentAnchorCount(qTokens, tokens, idf);
       const worklog = isWorklogRow(row);
       const kindBoost = Number(recallOptions.kindBoost?.[row.kind]) || 0;

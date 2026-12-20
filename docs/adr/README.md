@@ -15,7 +15,7 @@
 | [0009](0009-context-injection.md) | 上下文注入走 agent/pre-step，不用 developer/message | Accepted |
 | [0010](0010-work-log-and-split-summary.md) | 工作记录独立落盘，日终摘要拆成「日常 / 工作」两段 | Accepted |
 | [0011](0011-memory-space-quality.md) | 记忆空间质量提升（第一阶段）：显式半衰期、主题槽位与写入硬约束 | Accepted（2026-12-18 已实现并完成真实迁移；2026-12-20 核对 baseline 不重拍） |
-| [0012](0012-memory-recall-rework.md) | 记忆召回重做：开机包、每轮召回与写入候选共用检索层 | Accepted（2026-12-19 阶段 0–3 已实现并上线 shadow；2026-12-20 topic 护栏与阈值 0.67 校准、N31–N36；阶段 4 待补） |
+| [0012](0012-memory-recall-rework.md) | 记忆召回重做：开机包、每轮召回与写入候选共用检索层 | Accepted（2026-12-19 阶段 0–3 已实现并上线 shadow；2026-12-20 topic 护栏与阈值 0.67 校准、V1 topicMatch 只认当前消息、N31–N37；阶段 4 待补） |
 
 约定：
 

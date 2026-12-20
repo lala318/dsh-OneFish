@@ -1,6 +1,6 @@
 # ADR-0012：记忆召回重做（开机包 / 每轮召回 / 写入候选）
 
-- 状态：Accepted（2026-12-18 主人已拍板本版修订；2026-12-19 确认接受并实现阶段 0–3、上线 shadow；2026-12-20 核对线上仍为 shadow，topic 分支纳入同口径证据护栏，补 N31–N36 回归，并将 topicMatchMinSemantic 校准为 0.67；阶段 4 待补）
+- 状态：Accepted（2026-12-18 主人已拍板本版修订；2026-12-19 确认接受并实现阶段 0–3、上线 shadow；2026-12-20 核对线上仍为 shadow，topic 分支纳入同口径证据护栏，补 N31–N37 回归，将 topicMatchMinSemantic 校准为 0.67，并定 V1：topicMatch 证据只认当前消息（代码已实现，待下次重载）；阶段 4 待补）
 - 日期：2026-12-18
 - 相关：ADR-0004、ADR-0007、ADR-0009、ADR-0010、ADR-0011
 - 修订：修订 ADR-0007 的触发、候选、打分、阈值、范围和注入格式；补充 ADR-0004 的记忆条目挑选（合并为单块）；接续 ADR-0011 §10 的第二阶段方向，并补上 ADR-0011 §3 在 `update` / `supersede` 正文变更路径上的相似候选门禁落地。不改 ADR-0011 的记忆质量规则本体，不改 ADR-0009 的注入通道，不改 ADR-0010 的摘要与工作记录。
@@ -183,7 +183,7 @@ limit
 ```
 
 - `boot` 不需要 query；它走稳定度来源，不走向量相似。
-- `recall` 的 query = 当前用户消息 + 最近 `contextTurns` 条用户消息（默认 2，合计 300 字，只含用户原话，不含 onefish-* 注入）。指代和“展开讲讲”这类追问靠上下文补全。
+- `recall` 的 query = 当前用户消息 + 最近 `contextTurns` 条用户消息（默认 2，合计 300 字，只含用户原话，不含 onefish-* 注入）。指代和“展开讲讲”这类追问靠上下文补全。**V1（2026-12-20 定案）：topicMatch 证据只认当前消息；context 只用于语义/词面等其余部分**（显式 topic 与 tag 都限于当前消息；query 的拼合本身不变）。
 - `write` 的**宽检索** query = 草稿正文 +（有 targetId 时）目标旧正文 + 目标 topic；这样“用新文本找类似”与“找回这个 topic 的旧条”都能覆盖。门禁用的 `gate` 桶不走这条宽 query，见下一段的“一份门禁候选”。
 
 **候选通道**
@@ -298,7 +298,7 @@ standingPriority(entry) =
 
 1. `semantic >= semanticMinCos`（当前默认 0.72）**且**（`anchors >= semanticGuardMinAnchors`（当前默认 2）**或** `lexical >= semanticGuardMinLexical`（当前默认 0.15））——纯语义匹配必须高，且至少有一项词面 / 内容 anchor 佐证；两项护栏均可配（都设为 0 即关闭护栏）；
 2. `semantic >= recall.dualChannelSemanticMinCos`（默认 0.55）**且** `lexical >= recall.lexicalMinScore`（默认 0.55，IDF 口径；这是自动召回自己的键，不是 `memory.similarity.lexicalMinScore`）——语义和词面互相佐证；
-3. `topicMatch` 成立（候选显式 topic，或未被泛化过滤的 tag 的归一化短语在 query 中出现；显式 topic 短语不受 tag 频率限制），且 `semantic >= topicMatchMinSemantic`（当前默认 0.67）**且**（`anchors >= semanticGuardMinAnchors`（当前默认 2）**或** `lexical >= semanticGuardMinLexical`（当前默认 0.15））——topic 分支与纯语义分支共用同一证据护栏。`recall.topicMatchTagMaxShare`（当前默认 0.05）：按当前 active core+active 条目去重池的文档出现率统计，tag 出现率超过该值的 tag 不作为 `topicMatch` 证据；`1` 关闭过滤，`0` 表示所有 tag 都不作为证据；
+3. `topicMatch` 成立（只取当前用户消息文本：候选显式 topic，或未被泛化过滤的 tag 的归一化短语在当前消息中出现；显式 topic 短语不受 tag 频率限制），且 `semantic >= topicMatchMinSemantic`（当前默认 0.67）**且**（`anchors >= semanticGuardMinAnchors`（当前默认 2）**或** `lexical >= semanticGuardMinLexical`（当前默认 0.15））——topic 分支与纯语义分支共用同一证据护栏。**topicMatch 证据只认当前消息；context 只用于语义/词面等其余部分。**`recall.topicMatchTagMaxShare`（当前默认 0.05）：按当前 active core+active 条目去重池的文档出现率统计，tag 出现率超过该值的 tag 不作为 `topicMatch` 证据；`1` 关闭过滤，`0` 表示所有 tag 都不作为证据；
 4. 向量降级时：`lexical >= recall.lexicalOnlyMinScore`（默认 0.65），且至少有 2 个不同的内容 anchor（不计停用词 / 高频词）。
 
 这些是**当前实现默认值**（`semanticMinCos=0.72` 由 12-19 冻结快照 N2/N3 校准，`topicMatchMinSemantic=0.67` 由 12-19 N2/N3 校准到 0.65 后再由 12-20 新会话 turn 8/9 的 N35/N36 校准到 0.67，初始值 0.70 / 0.60 只是起点），必须继续用坏例集校准；不是拍脑袋长期不变。`memoryScore` 只做同证据下的排序参考，不参与“过不过门”。这里的 `semantic` 是余弦相似度，`lexical` 是 IDF 加权重合，不能把两者相加后再和一个 0.6 比。证据护栏作用于第 1 条纯语义分支和第 3 条 topic 分支；双通道 / 降级 lexical-only 分支的门槛不变。
@@ -630,7 +630,7 @@ standingPriority(entry) =
 
 ## 分阶段实施与灰度
 
-**当前实施进度（2026-12-20 核对）**：阶段 0、1、2a、2b、3 已实现，2026-12-19 18:40（+08）重载后线上运行；当前真实数据根 `recall.mode` 与 `memory.writeGate.updateSupersede` 均显式保持 `shadow`，未切 enforce。2026-12-20 校准：topic 分支纳入与纯语义相同的证据护栏（N31–N34）；根据新会话 turn 8/9 复核将 `topicMatchMinSemantic` 0.65→0.67（N35/N36），合成 100/100、真实快照 6/6；SP1 0.6934 与 token 0.6791 保留。阶段 4 的稳定化 / 后续上下文压缩信号待补（性能已有首轮实测，见「性能与延迟」）。
+**当前实施进度（2026-12-20 核对）**：阶段 0、1、2a、2b、3 已实现，2026-12-19 18:40（+08）重载后线上运行；当前真实数据根 `recall.mode` 与 `memory.writeGate.updateSupersede` 均显式保持 `shadow`，未切 enforce。2026-12-20 校准与收窄：topic 分支纳入与纯语义相同的证据护栏（N31–N34）；根据新会话 turn 8/9 复核将 `topicMatchMinSemantic` 0.65→0.67（N35/N36）；重载后首轮 turn 13 复核定 V1：`topicMatch` 证据只认当前消息，补 N37（合成 101/101、真实快照 6/6；V1 已实现、待下次重载）。SP1 0.6934 与 token 0.6791 保留。阶段 4 的稳定化 / 后续上下文压缩信号待补（性能已有首轮实测，见「性能与延迟」）。
 
 **0. 盘面与坏例（不改变行为）**
 
@@ -661,10 +661,11 @@ standingPriority(entry) =
 
 - turn 29–48（重载后至 12-19 封存）共 20 条召回决策：`no-hit` 11、`prefix` 3（turn 30 工作会话完成通知、turn 31/48 空闲）、`short` 1（turn 44）、`social` 1（turn 33）、`ok` 4（turn 40–43，本地 12-20 00:48–00:55）；全程 `degraded=false`，无 timeout/error。
 - 4 轮 `ok` 共 6 个 would-inject id：其中 4 条陈旧/无关噪声（3 条经 topic 低配 tag / anchors=2 边缘语义门放行，含旧会话 boot 可见集为空导致的 core 重复，12-20 新会话已由 18 个 `bootPackMemoryIds` 排除；1 条由前两轮 context 带入相关词后走 topic 门），另 2 条为弱相关/低价值旧事（含 1 条随后日终归档的旧 legacy 睡前卡）。
-- **2026-12-20 校准与样本核对（N31–N36）**：
+- **2026-12-20 校准与样本核对（N31–N37）**：
   - 第一轮（N31–N34）：让 topic 分支与纯语义分支共用 `semanticGuardMinAnchors` / `semanticGuardMinLexical` 护栏，不改阈值；4 条脱敏 fixture 与 98 条合成坏例 / 6 条真实快照全部通过；SP1 的 anchors=4、lexical≈0.405，继续走 topic 门。旧会话真实回放只剩 turn 40 的旧 QQ 卡（当前 archived）、turn 42 的 core（旧会话 `visibleIds=[]` 残留，12-20 boot ids 已含）与一条旧事件语义条目；turn 41 / turn 42 的 topic 低配命中与 turn 43 的 context 惯性命中已消失。
   - 第二轮（N35/N36）：新会话 turn 8/9 的 4 条 shadow ok 中，turn 8「待定」把「名字待定」拉来；turn 9 的 B站存货、工作记录设计决策、git 教训为噪声，token 态度（`mem_mwn9nvqo1o5x`）保留。将 `topicMatchMinSemantic` 0.65→0.67（V2 护栏不变）：`mem_mxgdjrtty2ab` 0.6597 被挡，token 0.6791 保留，SP1 0.6934 仍过；合成 100/100、真实快照 6/6。turn 8 不再选中名字待定，turn 9 只保留 token 态度。
-  - **继续 shadow，不切 enforce。** 12-20 新会话截至 12:49（旧代码 shadow 观测）：turn 2 定时记事前缀、turn 3 工作通知前缀、turn 4/5 `no-hit`、turn 6/7 工作通知前缀、turn 8 `ok` [mem_mxhzmj70ms23]、turn 9 `ok` [mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]、turn 10 工作通知前缀；18 个 `bootPackMemoryIds` 已记录，全程 `degraded=false`。turn 8/9 的实际注入候选将在下次重载后的新会话按 0.67 逻辑复测。
+  - 第三轮（N37 / V1，重载后）：12-20 06:11:29Z 重载加载 0.67；首轮 turn 13（06:11:54Z）`ok` 选中 `mem_mx8j1xqptdgr`（sem 0.7248、anchors2、semantic；相关「重载插件 + 交接文档」授权）与 `mem_mxgdjrtty2ab`（sem 0.6770、anchors2、topic；tag `git` 只来自 context turn 9「有 git 兜底」，是噪声）。定案 V1：topicMatch 证据只认当前消息（显式 topic 与 tag 都限当前消息）；context 只用于语义 / 词面 / anchors 等其余部分。临时副本模拟后 turn 13 只留 `mem_mx8j1xqptdgr`；补 N37；合成 101/101、真实快照 6/6，既有 100+6 用例选中/决策与 V2+0.67 0 差异；turn 8/9 与 12-19 四轮不变。**代码已改、待下次重载生效。**
+  - **继续 shadow，不切 enforce。** 12-20 新会话截至 12:49（旧代码 shadow 观测）：turn 2 定时记事前缀、turn 3 工作通知前缀、turn 4/5 `no-hit`、turn 6/7 工作通知前缀、turn 8 `ok` [mem_mxhzmj70ms23]、turn 9 `ok` [mem_mwbqagm3d83t, mem_mxaua6gf7c7z, mem_mwn9nvqo1o5x]、turn 10 工作通知前缀；18 个 `bootPackMemoryIds` 已记录，全程 `degraded=false`。重载后 turn 13 复核见上一项。
   - **2026-12-20 writeGate shadow 样本核对**：audit 中 shadow 记录 21 条，全部为 metadata-only（`similarityGate="skipped:metadata-only"`、`candidates=0`）；正文变更 `update` / `supersede` 进入 shadow 门禁的记录 0 条，`wouldReject` 0 条。当前无样本可评估误拒率，**继续 shadow**，待真实正文变更样本再考虑 enforce。
 
 **4. 稳定化**

@@ -216,6 +216,33 @@ const TURN89_ENTRIES = [
   )),
 ];
 
+// 2026-12-20 重载后 turn 13 的脱敏等价 fixture：只保留结构化行为与原始记忆 id，不抄真实正文。
+// 真实用户原话 / 真实记忆正文只在本地临时回放中读取，不进仓库。
+export const TURN13_ENTRY_IDS = Object.freeze({
+  authReload: 'mem_mx8j1xqptdgr',
+  gitLesson: 'mem_mxgdjrtty2ab',
+});
+
+const TURN13_ENTRIES = [
+  // 对应 turn 13 的授权记忆：semantic 门/护栏走通，相关；当前消息含「重载」，context 含「决策」。
+  makeEntry(TURN13_ENTRY_IDS.authReload, '之前主人把「重载插件 + 改交接文档」也全权交给我，让我直接安排长期工作会话，不用每件事往返请示；同类维护活我自己拆、自己派、自己验收，只在需要他动手（如 GUI 操作、决策）时才找他。', {
+    kind: 'commitment', importance: 4, halfLifeDays: 180,
+    topicCategory: 'commitment', topic: '维护活全权', tags: ['授权', 'worker', '主人', '全权'],
+    lastConfirmedAt: NOW - 14 * DAY,
+  }),
+  // 对应 turn 13 的 git 分支教训：当前消息没有证据，tag git 只来自 context turn 9。
+  makeEntry(TURN13_ENTRY_IDS.gitLesson, '一条旧教训：功能分支做完就该尽快合回 main，别让它变成长期开发分支。', {
+    kind: 'preference', importance: 3, halfLifeDays: 90,
+    topicCategory: 'commitment', topic: '功能分支合回main', tags: ['git', '分支', '工作流'],
+    lastConfirmedAt: NOW - 9 * DAY,
+  }),
+  ...Array.from({ length: 40 }, (_, index) => makeEntry(
+    `mem_turn13_fill_${String(index + 1).padStart(2, '0')}`,
+    `普通填充条目 ${String(index + 1).padStart(2, '0')}：档案编号甲乙丙丁戊己庚辛壬癸`,
+    { importance: 2, halfLifeDays: 30, topicCategory: 'other', tags: [], lastConfirmedAt: NOW - (index + 2) * 1000 },
+  )),
+];
+
 const BOOT_ENTRIES = [
   makeEntry('mem_boot_core', '身份：我是 示例角色，主人的长期助手。', {
     tier: 'core', importance: 5, halfLifeDays: -1,
@@ -333,6 +360,7 @@ export const FIXTURES = {
   recall: { entries: RECALL_ENTRIES, config: { recall: { addressWords: ['鱼鱼'] } } },
   shadow: { entries: SHADOW_ENTRIES, config: {} },
   turn89: { entries: TURN89_ENTRIES, config: {} },
+  turn13: { entries: TURN13_ENTRIES, config: {} },
   boot: { entries: BOOT_ENTRIES, config: {} },
   bootMany: { entries: BOOT_MANY_ENTRIES, config: {} },
   bootBudget: { entries: BOOT_BUDGET_ENTRIES, config: { bootMemory: { maxChars: 100 } } },
@@ -394,6 +422,7 @@ export const SHADOW_CASE_TEXTS = {
   newSessionTurn5: '那就按你的想法办。你先安排，后面的之后再说',
   newSessionTurn8: '我们先商量一下，目前待定的几件事吧',
   newSessionTurn9: '你的决策都没问题，后面的事交给你决策；目标是把功能做好，token 管够，做了什么说一声，有 git 兜底。',
+  newSessionTurn13: '重载好了，你来看看？',
 };
 
 export const CASES = [
@@ -506,6 +535,20 @@ export const CASES = [
         TURN89_ENTRY_IDS.workRecord,
         TURN89_ENTRY_IDS.gitLesson,
       ],
+    },
+  }),
+  // 2026-12-20 重载后 turn 13 复核（N37）：当前消息只含「重载」，context 含 git/决策；
+  // V1 下 git 教训不选，保留重载授权记忆。脱敏等价 fixture，不保存真实原文。
+  neg('N37', SHADOW_CASE_TEXTS.newSessionTurn13, 'turn13', {
+    context: [SHADOW_CASE_TEXTS.newSessionTurn8, SHADOW_CASE_TEXTS.newSessionTurn9],
+    vectorScores: {
+      [TURN13_ENTRY_IDS.authReload]: 0.7248,
+      [TURN13_ENTRY_IDS.gitLesson]: 0.6770,
+    },
+    expected: {
+      mustNotInject: false,
+      mustIncludeIds: [TURN13_ENTRY_IDS.authReload],
+      mustExcludeIds: [TURN13_ENTRY_IDS.gitLesson],
     },
   }),
 
