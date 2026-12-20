@@ -339,9 +339,15 @@ export function createRetrievalEngine({
     const lexical = Number(score?.lexical) || 0;
     const topicMatch = Boolean(score?.topicMatch);
     const anchors = Number(score?.anchors) || 0;
+    const currentAnchors = Number(score?.currentAnchors) || 0;
     const guardAnchors = Math.max(0, Number(recallOptions.semanticGuardMinAnchors ?? 2));
     const guardLexical = Math.max(0, Number(recallOptions.semanticGuardMinLexical ?? 0.15));
-    if (semantic >= recallOptions.semanticMinCos && (anchors >= guardAnchors || lexical >= guardLexical)) {
+    // R1b（2026-12-20）：语义护栏启用时，至少一个内容 anchor 必须来自当前消息；
+    // 两个护栏都为 0（关闭护栏）时跳过这条。全量 anchors / lexical 与其它证据门不变。
+    const semanticGuardEnabled = guardAnchors > 0 || guardLexical > 0;
+    if (semantic >= recallOptions.semanticMinCos
+      && (anchors >= guardAnchors || lexical >= guardLexical)
+      && (!semanticGuardEnabled || currentAnchors >= 1)) {
       return { pass: true, via: 'semantic' };
     }
     if (semantic >= recallOptions.dualChannelSemanticMinCos && lexical >= recallOptions.lexicalMinScore) {
@@ -464,6 +470,8 @@ export function createRetrievalEngine({
 
     const docTokens = allDocTokens;
     const qTokens = queryTokens(query);
+    // R1b：当前消息单独的内容 token；只用于 currentAnchors，不替代含 context 的 qTokens。
+    const currentQTokens = queryTokens(text);
 
     let degraded = false;
     let degradeReason = '';
@@ -519,13 +527,15 @@ export function createRetrievalEngine({
       // context 只通过 query 用于 semantic / lexical / anchors 等其余部分。
       const topicMatch = topicMatchesQuery(text, row, { ignoredTags: topicIgnoredTags });
       const anchors = contentAnchorCount(qTokens, tokens, idf);
+      // currentAnchors 只按当前消息计算；全量 anchors / lexical 仍含 context。
+      const currentAnchors = contentAnchorCount(currentQTokens, tokens, idf);
       const worklog = isWorklogRow(row);
       const kindBoost = Number(recallOptions.kindBoost?.[row.kind]) || 0;
       const worklogBoost = worklog ? (Number(recallOptions.worklogBoost) || 0) : 0;
       const base = Math.max(semantic, lexical);
       const rankScore = base + (topicMatch ? 0.02 : 0) + kindBoost + worklogBoost;
       scores.set(row.id, {
-        semantic, lexical, topicMatch, anchors, worklog, kindBoost, worklogBoost, base, rankScore,
+        semantic, lexical, topicMatch, anchors, currentAnchors, worklog, kindBoost, worklogBoost, base, rankScore,
       });
     }
 
@@ -571,6 +581,7 @@ export function createRetrievalEngine({
           lexical: score.lexical,
           topicMatch: score.topicMatch,
           anchors: score.anchors,
+          currentAnchors: score.currentAnchors,
           worklog: score.worklog,
           kindBoost: score.kindBoost,
           worklogBoost: score.worklogBoost,

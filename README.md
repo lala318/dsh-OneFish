@@ -75,7 +75,7 @@ npm run setup
 - 创建日会话后准备**开机包**，在该轮第一个 step 通过 `agent/pre-step` 注入：留言板（若有）、单个【长期记忆】（core + active 单池，22 条 / 2700 字记忆预算，缺 `halfLifeDays` 时 retention=1 fallback）、人格卡、昨日摘要、近期工作、近期档案、DSH 使用说明；
 - 开机包作为 user 消息前置注入（`source.kind=onefish-boot`），不额外产生 turn；设置页可预览；
 - 每轮 user turn 自动注入 `【当前时间】`，DSH 原生窗口直聊也保留时间；
-- 每轮用户消息由共享检索层按证据门（语义 / topic 分支共用 anchors / lexical 护栏）、boot 可见集与 12 轮冷却最多准备 3 条旧记忆（【记忆召回】），首轮/短消息/整句社交/空闲等注入前缀跳过；topic 语义下限当前为 0.67（12-20 按新会话 turn 8/9 校准，N31–N37）；`topicMatch` 证据只认当前消息；context 只用于语义/词面等其余部分（V1）；当前线上 `recall.mode=shadow`，只记录候选与诊断，不实际注入；
+- 每轮用户消息由共享检索层按证据门（语义 / topic 分支共用 anchors / lexical 护栏）、boot 可见集与 12 轮冷却最多准备 3 条旧记忆（【记忆召回】），首轮/短消息/整句社交/空闲等注入前缀跳过；topic 语义下限当前为 0.67（12-20 按新会话 turn 8/9 校准，N31–N38）；`topicMatch` 证据只认当前消息；context 只用于语义/词面等其余部分（V1）；semantic 分支护栏启用时另要求至少一个当前消息 anchor（`currentAnchors>=1`，R1b；代码已实现、待下次重载）；当前线上 `recall.mode=shadow`，只记录候选与诊断，不实际注入；
 - 空闲钟：按空闲时长与随机冷却触发主动 prompt（默认关闭，可在 `core/config.json` 开启）；
 - 工作会话：OneFish 自己不写文件、不跑命令；需要执行时用 `work_start` 交给 `onefish-work` 会话，完成后自动通知，细节用 `work_read` 查、`work_stop` 停止；
 - 记忆：遗忘曲线衰减、bge-small-zh-v1.5 语义向量；`memory_preflight` 提供写前只读候选，`memory_list` 支持 `topic` / `topicCategory` / `ids` 过滤；update / supersede 正文变更走相似候选门禁（当前 shadow）；日终先做对话分域，再由 `onefish-memory` 分身会话整理记忆（核心/主动/知识分层），输入/小结写在 `state/memory-runs/<day>.*`；模型自动管理，人工只删除/手动添加；

@@ -31,7 +31,7 @@ const { createRecallService } = await import('../lib/core/application/recall.js'
 const { normalizeConfig, configDeprecationWarnings, DEFAULT_CONFIG } = await import('../lib/core/domain/config.js');
 const { socialSentenceResult } = await import('../lib/core/domain/memory-retrieval.js');
 const { composeRecallQuery } = await import('../lib/core/application/memory-retrieval.js');
-const { FIXTURES, CASES, NOW, makeEntry, SHADOW_CASE_TEXTS, SHADOW_ENTRY_IDS, TURN89_ENTRY_IDS, TURN13_ENTRY_IDS } = await import('./fixtures/recall-rework-cases.mjs');
+const { FIXTURES, CASES, NOW, makeEntry, SHADOW_CASE_TEXTS, SHADOW_ENTRY_IDS, TURN89_ENTRY_IDS, TURN13_ENTRY_IDS, TURN18_ENTRY_IDS } = await import('./fixtures/recall-rework-cases.mjs');
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -106,7 +106,7 @@ function makeService(entries, config, vectorFactory) {
 test('坏例集覆盖 N1–N5 / P1–P5 / B1–B4 / W1–W8 且至少 60 条', () => {
   assert.ok(CASES.length >= 60, `坏例集至少 60 条，当前 ${CASES.length}`);
   const ids = new Set(CASES.map((row) => row.id));
-  for (const id of ['N1', 'N2', 'N3', 'N4a', 'N4e', 'N4g', 'N5a', 'N5b', 'N6', 'N7', 'N8', 'N9', 'N10', 'N26', 'N27', 'N28', 'N29', 'N30', 'N31', 'N32', 'N33', 'N34', 'N35', 'N36', 'N37', 'P1', 'P2a', 'P3', 'P4a', 'P5', 'B1', 'B2', 'B3', 'B4', 'W1', 'W2', 'W3-preflight', 'W4', 'W5a', 'W5b', 'W5c', 'W5d', 'W5e', 'W6a', 'W6b', 'W6c', 'W7a', 'W7b', 'W7c', 'W8a', 'W8b']) {
+  for (const id of ['N1', 'N2', 'N3', 'N4a', 'N4e', 'N4g', 'N5a', 'N5b', 'N6', 'N7', 'N8', 'N9', 'N10', 'N26', 'N27', 'N28', 'N29', 'N30', 'N31', 'N32', 'N33', 'N34', 'N35', 'N36', 'N37', 'N38', 'P1', 'P2a', 'P3', 'P4a', 'P5', 'B1', 'B2', 'B3', 'B4', 'W1', 'W2', 'W3-preflight', 'W4', 'W5a', 'W5b', 'W5c', 'W5d', 'W5e', 'W6a', 'W6b', 'W6c', 'W7a', 'W7b', 'W7c', 'W8a', 'W8b']) {
     assert.ok(ids.has(id), `坏例集缺少 ${id}`);
   }
   assert.equal(new Set(CASES.map((row) => row.id)).size, CASES.length, '坏例集 id 不重复');
@@ -123,6 +123,7 @@ test('坏例集覆盖 N1–N5 / P1–P5 / B1–B4 / W1–W8 且至少 60 条', (
   assert.deepEqual(byId.get('N35')?.context, [SHADOW_CASE_TEXTS.newSessionTurn4, SHADOW_CASE_TEXTS.newSessionTurn5], 'N35 来源 turn8');
   assert.deepEqual(byId.get('N36')?.context, [SHADOW_CASE_TEXTS.newSessionTurn5, SHADOW_CASE_TEXTS.newSessionTurn8], 'N36 来源 turn9');
   assert.deepEqual(byId.get('N37')?.context, [SHADOW_CASE_TEXTS.newSessionTurn8, SHADOW_CASE_TEXTS.newSessionTurn9], 'N37 来源 turn13');
+  assert.deepEqual(byId.get('N38')?.context, [SHADOW_CASE_TEXTS.newSessionTurn18Context14, SHADOW_CASE_TEXTS.newSessionTurn18Context15], 'N38 来源 turn18');
 });
 
 test('配置默认值与旧键弃用：新键生效、旧键不保留行为', () => {
@@ -588,6 +589,46 @@ test('12-20 turn 13 新坏例（N37）：topicMatch 只认当前消息，context
   assert.equal(git?.gate, false);
   assert.ok(git.semantic < config.recall.semanticMinCos);
   assert.ok(git.anchors >= 2);
+});
+
+test('12-20 turn 18 新坏例（N38）：semantic 护栏要求至少一个当前消息 anchor，纯 context 命中被挡', async () => {
+  const config = normalizeConfig({});
+  const byId = new Map(CASES.map((row) => [row.id, row]));
+  const entries = FIXTURES.turn18.entries;
+  const recallFor = (id, cfg = config) => {
+    const caseDef = byId.get(id);
+    const recall = createRecallService({
+      memory: makeService(entries, cfg, () => fakeVector(caseDef.vectorScores || {})),
+      config: cfg,
+    });
+    return recall.build({
+      text: caseDef.input,
+      context: caseDef.context || [],
+      visibleIds: caseDef.visibleIds || [],
+      seen: caseDef.seen || [],
+    });
+  };
+
+  const n38 = await recallFor('N38');
+  assert.equal(n38.reason, 'no-hit', '纯 context 的两条噪声在默认护栏下都不选');
+  for (const id of [TURN18_ENTRY_IDS.biliFishLoop, TURN18_ENTRY_IDS.swearingPact]) {
+    const candidate = n38.diagnostics.candidates.find((row) => row.id === id);
+    assert.ok(candidate, `${id} 候选仍可进入候选集`);
+    assert.ok(candidate.semantic >= config.recall.semanticMinCos, `${id} 语义分达到 0.72`);
+    assert.ok(candidate.anchors >= config.recall.semanticGuardMinAnchors, `${id} 全量 anchors 由 context 凑够`);
+    assert.equal(candidate.lexical < config.recall.semanticGuardMinLexical, true);
+    assert.equal(candidate.currentAnchors, 0, `${id} 当前消息没有内容 anchor`);
+    assert.equal(candidate.topicMatch, false);
+    assert.equal(candidate.gate, false, `${id} 被 semantic 护栏挡下`);
+  }
+
+  const relaxedConfig = normalizeConfig({ recall: { semanticGuardMinAnchors: 0, semanticGuardMinLexical: 0 } });
+  const relaxed = await recallFor('N38', relaxedConfig);
+  assert.deepEqual(
+    relaxed.items.map((row) => row.id).sort(),
+    [TURN18_ENTRY_IDS.biliFishLoop, TURN18_ENTRY_IDS.swearingPact].sort(),
+    'guard 全关时跳过 currentAnchors 要求',
+  );
 });
 
 test('2026-12-19 shadow 五条真实场景的语义分固化成 fake-vector 回归', async () => {

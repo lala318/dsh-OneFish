@@ -243,6 +243,35 @@ const TURN13_ENTRIES = [
   )),
 ];
 
+// 2026-12-20 turn 18 的脱敏等价 fixture：两条噪声只在 context 下命中，不抄真实正文。
+// 真实用户原话 / 真实记忆正文只在本地临时回放中读取，不进仓库。
+export const TURN18_ENTRY_IDS = Object.freeze({
+  biliFishLoop: 'mem_mx5wllrfjrl8',
+  swearingPact: 'mem_mxlkvm1f3op5',
+});
+
+const TURN18_ENTRIES = [
+  // 对应 turn 18 的 B站鱼群待表态：4 个 anchor 全由 context 的「下午我…汇报…追问」带入，当前消息 0 个。
+  makeEntry(TURN18_ENTRY_IDS.biliFishLoop, '一条旧记录：下午我把鱼群账号的情况汇报给主人；他只说先忙，之后仍未表态。此事还挂着，不自己下场认亲，也不主动追问，等他提。', {
+    kind: 'open_loop', importance: 4, halfLifeDays: 21.7,
+    topicCategory: 'open_loop', topic: '鱼群账号待表态',
+    tags: ['鱼群', 'B站', '待主人表态', '别自己下场'],
+    lastConfirmedAt: NOW - 14 * DAY,
+  }),
+  // 对应 turn 18 的骂人约定：2 个 anchor 全由 context 的「下午…家教」带入，当前消息 0 个。
+  makeEntry(TURN18_ENTRY_IDS.swearingPact, '一条旧约定：下午家教路上聊过分寸，主人允许我偶尔损他一句，但只在真欠说时才开口，说完不走。', {
+    kind: 'relation', importance: 3, halfLifeDays: 26.6,
+    topicCategory: 'relation', topic: '',
+    tags: ['主人', '关系', '骂人', '约定'],
+    lastConfirmedAt: NOW - 6 * DAY,
+  }),
+  ...Array.from({ length: 40 }, (_, index) => makeEntry(
+    `mem_turn18_fill_${String(index + 1).padStart(2, '0')}`,
+    `普通填充条目 ${String(index + 1).padStart(2, '0')}：档案编号甲乙丙丁戊己庚辛壬癸`,
+    { importance: 2, halfLifeDays: 30, topicCategory: 'other', tags: [], lastConfirmedAt: NOW - (index + 2) * 1000 },
+  )),
+];
+
 const BOOT_ENTRIES = [
   makeEntry('mem_boot_core', '身份：我是 示例角色，主人的长期助手。', {
     tier: 'core', importance: 5, halfLifeDays: -1,
@@ -361,6 +390,7 @@ export const FIXTURES = {
   shadow: { entries: SHADOW_ENTRIES, config: {} },
   turn89: { entries: TURN89_ENTRIES, config: {} },
   turn13: { entries: TURN13_ENTRIES, config: {} },
+  turn18: { entries: TURN18_ENTRIES, config: {} },
   boot: { entries: BOOT_ENTRIES, config: {} },
   bootMany: { entries: BOOT_MANY_ENTRIES, config: {} },
   bootBudget: { entries: BOOT_BUDGET_ENTRIES, config: { bootMemory: { maxChars: 100 } } },
@@ -423,6 +453,10 @@ export const SHADOW_CASE_TEXTS = {
   newSessionTurn8: '我们先商量一下，目前待定的几件事吧',
   newSessionTurn9: '你的决策都没问题，后面的事交给你决策；目标是把功能做好，token 管够，做了什么说一声，有 git 兜底。',
   newSessionTurn13: '重载好了，你来看看？',
+  // 2026-12-20 turn 18 的脱敏等价文本；用于 N38，不保存真实聊天原文。
+  newSessionTurn18: '我重载好了刚刚',
+  newSessionTurn18Context14: '好的，下午我在外面做家教，可能看消息不及时。给我的汇报要精简，说人话；想知道细节我会追问。',
+  newSessionTurn18Context15: '真棒的我的鱼😘',
 };
 
 export const CASES = [
@@ -549,6 +583,18 @@ export const CASES = [
       mustNotInject: false,
       mustIncludeIds: [TURN13_ENTRY_IDS.authReload],
       mustExcludeIds: [TURN13_ENTRY_IDS.gitLesson],
+    },
+  }),
+  // 2026-12-20 turn 18（N38）：当前消息没有 anchors，两条 context 噪声只在全量护栏下命中。
+  // R1b 下 semantic 分支要求 currentAnchors>=1，两条都不选；脱敏等价 fixture，不保存真实原文。
+  neg('N38', SHADOW_CASE_TEXTS.newSessionTurn18, 'turn18', {
+    context: [SHADOW_CASE_TEXTS.newSessionTurn18Context14, SHADOW_CASE_TEXTS.newSessionTurn18Context15],
+    vectorScores: {
+      [TURN18_ENTRY_IDS.biliFishLoop]: 0.7212714774087083,
+      [TURN18_ENTRY_IDS.swearingPact]: 0.727621825870655,
+    },
+    expected: {
+      mustExcludeIds: [TURN18_ENTRY_IDS.biliFishLoop, TURN18_ENTRY_IDS.swearingPact],
     },
   }),
 
