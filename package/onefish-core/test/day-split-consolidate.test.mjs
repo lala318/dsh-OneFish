@@ -254,6 +254,7 @@ try {
     const pluginLog = fs.readFileSync(path.join(temp, 'logs', 'plugin.log'), 'utf8');
     assert.match(pluginLog, /对话分域重试/, '分类重试应写入 plugin.log');
     assert.match(pluginLog, /对话分域失败/, '分类终止应写入 plugin.log');
+    assert.match(pluginLog, /日终整理未完成：2026-12-06/, '日终失败应写入 plugin.log');
     assert.equal(core.session.status().recent.find((item) => item.day === DAY1).status, 'pending');
     assert.equal(core.archive.readSummary(DAY1), null, '分类失败不能写日常摘要');
     assert.equal(core.workLog.readSummary(DAY1), null, '分类失败不能写工作摘要');
@@ -287,6 +288,9 @@ try {
       true,
       '失败原因应落 summary.error',
     );
+    const pluginLog = fs.readFileSync(path.join(rig.temp, 'logs', 'plugin.log'), 'utf8');
+    assert.match(pluginLog, /日摘要压缩失败 2026-12-06/, '摘要失败原因应写入 plugin.log');
+    assert.match(pluginLog, /日终整理未完成：2026-12-06/, '日终失败应写入 plugin.log');
   }
 
   // ── 6. 工作段解析失败（工作素材非空但工作段为空）：summaryAt 不能置位 ──

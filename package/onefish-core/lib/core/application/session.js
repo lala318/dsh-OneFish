@@ -12,7 +12,7 @@ import { dayKeyOf, normalizeDayKey, shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { timestampText } from '../domain/timestamp.js';
 import { buildDigest, normalizeRecords } from '../domain/consolidation.js';
-import { usableMessages } from '../domain/day-messages.js';
+import { INJECTED_PREFIXES, usableMessages } from '../domain/day-messages.js';
 import { buildWorklogMemory } from '../domain/worklog-memory.js';
 import { buildMemoryOrganizerPrompt } from './memory-organizer.js';
 
@@ -32,6 +32,9 @@ export function createSessionService({
   memoryMaintenance = null,
   memoryOrganizer = null,
   memoryDay = null,
+  memoryManifest = null,
+  memoryApply = null,
+  memoryQuality = null,
   memoryAdd = null,
   dayClassifier = null,
   daySummarizer = null,
@@ -45,6 +48,47 @@ export function createSessionService({
   const options = { ...DEFAULT_CONFIG, ...config };
   let ensureInflight = null;
   const consolidateInflight = new Map();
+
+  /** 仅保留真实用户原话（ADR-0012：最多 2 条、每条 300 字；排除 onefish-* 注入消息）。 */
+  function userHistoryText(raw) {
+    const value = String(raw ?? '').trim();
+    if (!value) return '';
+    const prefixes = [...new Set([
+      ...(options.recall?.skipPrefixes || []),
+      ...INJECTED_PREFIXES,
+    ])].map((prefix) => String(prefix ?? '').trim()).filter(Boolean);
+    if (prefixes.some((prefix) => value.startsWith(prefix))) return '';
+    return Array.from(value).slice(0, 300).join('');
+  }
+
+  function nextRecentUserTexts(current, userText) {
+    const cleaned = userHistoryText(userText);
+    const list = Array.isArray(current) ? current.slice(-2) : [];
+    if (!cleaned) return list;
+    if (list[list.length - 1] !== cleaned) list.push(cleaned);
+    return list.slice(-2);
+  }
+
+  function cooldownIds(active, turnNo) {
+    const cooldown = Math.max(0, Number(options.recall?.repeatCooldownTurns ?? 12) || 0);
+    const out = new Set();
+    for (const row of Array.isArray(active?.recallHistory) ? active.recallHistory : []) {
+      const turn = Number(row?.turn) || 0;
+      if (!Array.isArray(row?.ids) || turn <= 0) continue;
+      if (turn < turnNo && turnNo - turn <= cooldown) {
+        for (const id of row.ids) {
+          if (id) out.add(String(id));
+        }
+      }
+    }
+    return [...out];
+  }
+
+  function appendRecallHistory(current, entry) {
+    const list = Array.isArray(current) ? current.slice(-49) : [];
+    list.push(entry);
+    return list.slice(-50);
+  }
 
   function currentDay() {
     return dayKeyOf(now(), { rolloverHour: options.rolloverHour });
@@ -161,17 +205,27 @@ export function createSessionService({
       || staleInjecting
       || (active.bootPackStatus === 'failed' && !active.bootPackAt);
     if (bootPending) {
-      const text = bootPack ? bootPack.build({ day: active.day, workspace: active }) : '';
+      const built = bootPack
+        ? (typeof bootPack.buildDetailed === 'function'
+          ? bootPack.buildDetailed({ day: active.day, workspace: active })
+          : { text: bootPack.build({ day: active.day, workspace: active }), memoryIds: [], memoryDropped: [] })
+        : { text: '' };
+      const text = built?.text || '';
       if (text) {
         parts.push({ kind: 'boot', text });
         patch.bootPackStatus = 'injecting';
         patch.bootPackInjectingAt = at;
         patch.bootPackError = '';
+        // ADR-0012：开机包实际/即将注入的 memory ids 是后续召回可见集的来源。
+        patch.bootPackMemoryIds = Array.isArray(built.memoryIds) ? built.memoryIds.map(String).slice(0, 200) : [];
+        patch.bootPackMemoryDropped = Array.isArray(built.memoryDropped) ? built.memoryDropped.slice(0, 300) : [];
       } else {
         patch.bootPackStatus = 'skipped';
         patch.bootPackAt = at;
         patch.bootPackChars = 0;
         patch.bootPackError = 'boot pack unavailable';
+        patch.bootPackMemoryIds = [];
+        patch.bootPackMemoryDropped = [];
       }
     }
 
@@ -180,31 +234,59 @@ export function createSessionService({
       && Number(active.lastRecallTurn || 0) !== turnNo
       && (options.recall?.skipFirstTurn === false || turnNo > 1);
     if (recallDue) {
-      const skip = typeof recall.skipReason === 'function' ? recall.skipReason(userText) : '';
-      if (!skip) {
-        try {
-          const timeoutMs = Math.max(100, Number(options.recall?.timeoutMs) || 600);
-          const built = await Promise.race([
-            recall.build({ text: userText }),
-            new Promise((resolve) => {
-              const timer = setTimeout(() => resolve({ text: '', items: [], reason: 'timeout' }), timeoutMs);
-              if (typeof timer.unref === 'function') timer.unref();
-            }),
-          ]);
-          if (built?.text) {
-            parts.push({ kind: 'recall', text: built.text });
-            patch.lastRecallTurn = turnNo;
-            patch.lastRecallAt = at;
-            patch.lastRecallChars = built.text.length;
-            patch.lastRecallError = '';
-            logger(`记忆召回已准备：turn ${turnNo} / ${built.items?.length || 0} 条`);
-          }
-        } catch (error) {
-          patch.lastRecallError = String(error?.message ?? error);
-          logger(`记忆召回构建失败：${patch.lastRecallError}`);
-        }
+      const context = Array.isArray(active.recentUserTexts) ? active.recentUserTexts.slice(-2) : [];
+      const visibleIds = Array.isArray(active.bootPackMemoryIds) ? active.bootPackMemoryIds.slice() : [];
+      const seen = cooldownIds(active, turnNo);
+      try {
+        const built = await recall.build({
+          text: userText,
+          context,
+          visibleIds,
+          seen,
+          turn: turnNo,
+        });
+        const decision = String(built?.decision || built?.reason || 'no-hit');
+        const injected = Boolean(built?.text);
+        const ids = Array.isArray(built?.items) ? built.items.map((item) => String(item?.id ?? '')).filter(Boolean) : [];
+        if (injected) parts.push({ kind: 'recall', text: built.text });
+        patch.lastRecallTurn = turnNo;
+        patch.lastRecallAt = at;
+        patch.lastRecallDecision = decision;
+        patch.lastRecallChars = injected ? built.text.length : 0;
+        patch.lastRecallError = built?.error
+          ? String(built.error).slice(0, 300)
+          : (built?.reason === 'timeout' ? 'timeout' : '');
+        patch.recallHistory = appendRecallHistory(active.recallHistory, {
+          turn: turnNo,
+          at,
+          ids,
+          source: String(built?.source || 'retrieve').slice(0, 40),
+          reason: String(built?.reason || decision).slice(0, 80),
+          degraded: Boolean(built?.degraded),
+          ...(built?.shadow ? { shadow: true } : {}),
+        });
+        if (injected) logger(`记忆召回已准备：turn ${turnNo} / ${ids.length} 条`);
+        else logger(`记忆召回未注入：turn ${turnNo} / ${decision}`);
+      } catch (error) {
+        const message = String(error?.message ?? error).slice(0, 300);
+        patch.lastRecallTurn = turnNo;
+        patch.lastRecallAt = at;
+        patch.lastRecallDecision = 'error';
+        patch.lastRecallChars = 0;
+        patch.lastRecallError = message;
+        patch.recallHistory = appendRecallHistory(active.recallHistory, {
+          turn: turnNo,
+          at,
+          ids: [],
+          source: 'retrieve',
+          reason: 'error',
+          degraded: true,
+        });
+        logger(`记忆召回构建失败：${message}`);
       }
     }
+    // 为下一轮保留最近用户原话（不含助手回复，不把消息原文写进诊断）。
+    patch.recentUserTexts = nextRecentUserTexts(active.recentUserTexts, userText);
 
     // 时间戳放在最后：它离用户消息最近，模型最容易把“现在”对上这句话。
     if (options.timestamp?.enabled !== false
@@ -273,10 +355,15 @@ export function createSessionService({
       bootPackChars: 0,
       bootPackStatus: 'pending',
       bootPackError: '',
+      bootPackMemoryIds: [],
+      bootPackMemoryDropped: [],
       lastTimestampTurn: 0,
       lastTimestampAt: 0,
       timestampInjectingTurn: 0,
       timestampError: '',
+      lastRecallDecision: '',
+      recallHistory: [],
+      recentUserTexts: [],
       lastError: workspaceAttachError,
     };
     return entry;
@@ -558,20 +645,38 @@ export function createSessionService({
               updated = patch({ memoryConsolidatedAt: now() }) || updated;
               logger(`当天没有日常素材，跳过记忆整理：${day}`);
             } else {
-              const prompt = buildMemoryOrganizerPrompt({ day });
+              // 阶段 2：代码先生成整理清单并落盘（state/memory-runs/<day>.manifest.json），
+              // 提示词把清单摆给整理分身；memory MCP 进程读同一份清单校验 memory_apply_ops。
+              const manifest = memoryManifest
+                ? await memoryManifest.generate({ day, sourceHash: result.sourceHash })
+                : null;
+              if (memoryApply && manifest) memoryApply.begin({ day, runId: manifest.runId });
+              const prompt = buildMemoryOrganizerPrompt({ day, manifest });
               // 整理器是 adapter 对象（createDshMemoryOrganizer 返回 { organize }），不是裸函数；
               // 和 dayClassifier / daySummarizer / workConclusionExtractor 一样按对象调用。
-              const summary = await memoryOrganizer.organize({
-                day,
-                digest,
-                events: dailyEvents,
-                prompt,
-                dayInputPath: prepared?.inputPath || '',
-                sourceHash: result.sourceHash,
-                sessionId: entry.sessionId,
-              });
-              const summaryText = String(summary ?? '').trim();
-              if (!summaryText) throw new Error('记忆整理会话没有返回小结');
+              let summaryText = '';
+              try {
+                const summary = await memoryOrganizer.organize({
+                  day,
+                  digest,
+                  events: dailyEvents,
+                  prompt,
+                  dayInputPath: prepared?.inputPath || '',
+                  sourceHash: result.sourceHash,
+                  sessionId: entry.sessionId,
+                  runId: manifest?.runId || '',
+                  manifestPath: manifest ? `state/memory-runs/${day}.manifest.json` : '',
+                  manifest: manifest || undefined,
+                });
+                summaryText = String(summary ?? '').trim();
+                if (!summaryText) throw new Error('记忆整理会话没有返回小结');
+              } finally {
+                // 即使整理会话失败/超时，也把该轮未修正的 rejected op 固化进主人待裁清单。
+                if (memoryApply) {
+                  try { memoryApply.finalize({ day }); }
+                  catch (error) { logger(`记忆整理待裁清单收尾失败 ${day}：${error?.message ?? error}`); }
+                }
+              }
               if (memoryDay) memoryDay.writeSummary(day, summaryText);
               else logger(`记忆整理小结 ${day}：${summaryText}`);
               updated = patch({ memoryConsolidatedAt: now() }) || updated;
@@ -664,11 +769,25 @@ export function createSessionService({
             ? buildWorklogMemory({ day, text: workSummary.text, conclusions: workConclusions })
             : null;
           if (entry) {
-            memoryAdd(entry);
+            await memoryAdd(entry);
             updated = patch({ workMemoryAt: now() }) || updated;
           }
         } catch (error) {
           failures.push(`工作记忆：${String(error?.message ?? error)}`);
+        }
+      }
+
+      // 质量度量报告（ADR-0011 §9）：只读快照，写 state/memory-runs/<day>.quality.json；
+      // 摘要由 memoryQuality 内部写一行到 plugin.log。报告失败只记日志，不影响日终状态。
+      // 放在 worklog 记忆之后，这样当天生成的系统条目也反映在盘面上（质量度量本身排除系统条目）。
+      if (memoryQuality) {
+        try {
+          const quality = await memoryQuality.report({ day, at: now() });
+          if (quality?.warnings?.length) {
+            logger(`记忆质量告警 ${day}：${quality.warnings.map((item) => item.message).join('；')}`);
+          }
+        } catch (error) {
+          logger(`记忆质量报告生成失败 ${day}：${error?.message ?? error}`);
         }
       }
 

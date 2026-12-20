@@ -78,8 +78,8 @@ try {
     config: { autoConsolidate: false, consolidateOnBootstrap: false, rolloverHour: 4, workspacePath: temp, workspaceTitle: 'onefish' },
   });
 
-  core.memory.add({ text: '我是测试核心', tier: 'core', kind: 'fact' });
-  core.memory.add({ text: '近期偏好是简洁', tier: 'active', kind: 'preference' });
+  await core.memory.add({ text: '我是测试核心', tier: 'core', kind: 'fact', halfLifeDays: -1, topicCategory: 'other', sourceRefs: [{ day: '2026-11-13', kind: 'manual' }] });
+  await core.memory.add({ text: '近期偏好是简洁', tier: 'active', kind: 'preference', halfLifeDays: 30, topicCategory: 'preference', topic: '回答风格', sourceRefs: [{ day: '2026-11-13', kind: 'manual' }] });
 
   const first = await core.session.ensureToday();
   assert.equal(first.day, '2026-11-13');

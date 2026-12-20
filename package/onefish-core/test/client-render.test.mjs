@@ -114,15 +114,18 @@ function seedFor(tabName) {
     15: "",            // memoryTier
     16: "",            // newText
     17: "active",      // newTier
-    18: config,        // config
-    19: config,        // configDraft
-    20: "C:/data/config.json", // configFile
-    21: idle,          // idle
-    22: "",            // idlePreview
-    23: sessions,      // sessions
-    24: "",            // bootPreview
-    25: "",            // consolidateDay
-    26: [],            // bootstrapActions
+    18: "",            // newHalfLife
+    19: "other",       // newCategory
+    20: "",            // newTopic
+    21: config,        // config
+    22: config,        // configDraft
+    23: "C:/data/config.json", // configFile
+    24: idle,          // idle
+    25: "",            // idlePreview
+    26: sessions,      // sessions
+    27: "",            // bootPreview
+    28: "",            // consolidateDay
+    29: [],            // bootstrapActions
   };
 }
 
@@ -184,6 +187,7 @@ assert.ok(diagText.includes("不可用"), "自检应显示失败详情");
 const cfgText = flattenText(renderTab("config")).join(" ");
 assert.ok(cfgText.includes("每轮记忆召回"), "配置页应有召回小节");
 assert.ok(cfgText.includes("向量模型"), "配置页应有向量模型小节");
+assert.ok(cfgText.includes("日摘要补全超时"), "配置页应有日摘要补全超时字段");
 
 const memoryText = flattenText(renderTab("memory")).join(" ");
 assert.ok(memoryText.includes("一条核心记忆"), "记忆页应列出条目");

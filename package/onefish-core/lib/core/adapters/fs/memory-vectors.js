@@ -9,7 +9,17 @@ import path from 'node:path';
 import { embedText, cosine, encodeVector, decodeVector, textHash } from '../../domain/vector.js';
 import { memoryScore, retentionOf } from '../../domain/memory-score.js';
 
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
+
+function abortError(message = 'embedding aborted') {
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
 
 function fallbackEmbedding() {
   return {
@@ -42,12 +52,15 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
   }
 
   function unitList(now = Date.now()) {
-    return space.list({ limit: 0, includeDeleted: false })
-      .filter((entry) => entry.status === 'active' && String(entry.text || '').trim())
+    // active 与 dormant 都可被 memory_search 检索（dormant 权重低）；
+    // 每轮召回只取 active，由调用方过滤。superseded / archived 不进向量索引。
+    return space.list({ status: ['active', 'dormant'], limit: 0, includeDeleted: false })
+      .filter((entry) => String(entry.text || '').trim())
       .map((entry) => ({
         id: entry.id,
         kind: entry.kind,
         tier: entry.tier,
+        status: entry.status,
         day: entry.sourceDays?.[0] || '',
         text: entry.text,
         at: entry.updatedAt || entry.createdAt,
@@ -73,7 +86,8 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
     fs.renameSync(tmp, file);
   }
 
-  async function build({ force = false, now = Date.now() } = {}) {
+  async function build({ force = false, now = Date.now(), signal = null } = {}) {
+    throwIfAborted(signal);
     const units = unitList(now);
     const existing = force ? { meta: null, entries: [] } : readIndex();
     const byId = new Map(existing.entries.map((entry) => [entry.id, entry]));
@@ -81,6 +95,7 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
     let reused = 0;
     const rows = [];
     for (const unit of units) {
+      throwIfAborted(signal);
       const hash = textHash(unit.text);
       const old = byId.get(unit.id);
       if (!force && old && old.textHash === hash && existing.meta?.model === embedder.modelName) {
@@ -89,11 +104,13 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
         reused += 1;
         continue;
       }
-      const vector = await embedder.embedOne(unit.text);
+      const vector = await embedder.embedOne(unit.text, { signal });
+      throwIfAborted(signal);
       rows.push({
         id: unit.id,
         kind: unit.kind,
         tier: unit.tier,
+        status: unit.status,
         day: unit.day,
         text: String(unit.text).slice(0, 300),
         textHash: hash,
@@ -116,17 +133,19 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
   }
 
   function signatureOf(units) {
-    return units.map((unit) => `${unit.id}:${unit.at}:${unit.importance}`).join('|');
+    return units.map((unit) => `${unit.id}:${unit.status}:${unit.at}:${unit.importance}`).join('|');
   }
 
-  async function ensure(now = Date.now()) {
+  async function ensure(now = Date.now(), { signal = null } = {}) {
+    throwIfAborted(signal);
     const units = unitList(now);
     const signature = signatureOf(units);
     if (cache && cache.signature === signature && cache.model === (embedder.modelName || '')) return cache;
     const loaded = readIndex();
     const sameIds = loaded.entries.length === units.length
       && units.every((unit) => loaded.entries.some((entry) => entry.id === unit.id));
-    if (loaded.entries.length && loaded.meta?.model === embedder.modelName && sameIds) {
+    if (loaded.entries.length && loaded.meta?.model === embedder.modelName
+      && loaded.meta?.version === INDEX_VERSION && sameIds) {
       const byId = new Map(loaded.entries.map((entry) => [entry.id, entry]));
       const rows = units.map((unit) => ({ ...byId.get(unit.id), imp: unit.importance, at: unit.at, retention: unit.retention })).filter((row) => row.id);
       cache = {
@@ -138,18 +157,23 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
       };
       return cache;
     }
-    await build({ now });
+    await build({ now, signal });
     cache.model = embedder.modelName;
     return cache;
   }
 
-  async function search(query, { k = 8, now = Date.now() } = {}) {
+  async function search(query, { k = 8, now = Date.now(), signal = null } = {}) {
+    throwIfAborted(signal);
     const text = String(query || '').trim();
     if (!text) return [];
-    const index = await ensure(now);
-    const vector = await embedder.embedOne(text);
+    const index = await ensure(now, { signal });
+    throwIfAborted(signal);
+    const vector = await embedder.embedOne(text, { signal });
+    throwIfAborted(signal);
     const scored = [];
+    let processed = 0;
     for (const row of index.indexes) {
+      if ((processed += 1) % 64 === 0) throwIfAborted(signal);
       const cos = cosine(vector, row.vector);
       if (cos < 0.18) continue;
       const score = 0.72 * cos
@@ -159,6 +183,7 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
         id: row.id,
         kind: row.kind,
         tier: row.tier,
+        status: row.status || 'active',
         day: row.day,
         text: row.text,
         cos,
@@ -170,6 +195,48 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
     }
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, Math.max(1, Math.min(20, Number(k) || 8)));
+  }
+
+  /**
+   * 新检索层用：按纯 cosine 返回全部命中（不再按 memoryScore 混排），
+   * 供证据门 / currentWinner 共用；调用方按 candidateK 截断。保持旧 search 语义不变。
+   */
+  async function searchByCosine(query, { now = Date.now(), signal = null } = {}) {
+    throwIfAborted(signal);
+    const text = String(query || '').trim();
+    if (!text) return [];
+    const index = await ensure(now, { signal });
+    throwIfAborted(signal);
+    const vector = await embedder.embedOne(text, { signal });
+    throwIfAborted(signal);
+    const scored = [];
+    let processed = 0;
+    for (const row of index.indexes) {
+      if ((processed += 1) % 64 === 0) throwIfAborted(signal);
+      const cos = cosine(vector, row.vector);
+      scored.push({
+        id: row.id,
+        kind: row.kind,
+        tier: row.tier,
+        status: row.status || 'active',
+        day: row.day,
+        text: row.text,
+        cos,
+        score: cos,
+        importance: row.imp,
+        retention: row.retention,
+        at: row.at,
+      });
+    }
+    scored.sort((a, b) => b.cos - a.cos);
+    return scored;
+  }
+
+  /** 预热 / 解析真实模型名（unloaded → bge 或 local-hash-256）。 */
+  async function resolveModelName({ now = Date.now(), signal = null } = {}) {
+    throwIfAborted(signal);
+    await ensure(now, { signal });
+    return String(embedder.modelName || '');
   }
 
   function stats() {
@@ -185,5 +252,5 @@ export function createMemoryVectorIndex({ space, embedding = null, logger = () =
 
   function invalidate() { cache = null; }
 
-  return { file, build, ensure, search, stats, invalidate, get modelName() { return embedder.modelName || ''; } };
+  return { file, build, ensure, search, searchByCosine, resolveModelName, stats, invalidate, get modelName() { return embedder.modelName || ''; } };
 }

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { normalizeConfig } from '../lib/core/domain/config.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-core-api-'));
 process.env.ONEFISH_CORE_HOME = temp;
@@ -126,8 +127,56 @@ try {
     const data = res.json;
     assert.equal(data.ok, true);
     assert.equal(typeof data.config.recall.topK, 'number');
+    assert.equal(data.config.memory.consolidation.completionTimeoutMs, 600_000, '日摘要补全超时默认 600s');
     assert.ok(data.liveKeys.includes('idleClock'));
     assert.equal(data.file, configFile);
+  });
+
+  await test('配置归一化：日摘要补全超时默认 600s，夹紧在 60s–1800s，非法值回退默认', async () => {
+    assert.equal(normalizeConfig({}).memory.consolidation.completionTimeoutMs, 600_000);
+    assert.equal(
+      normalizeConfig({ memory: { consolidation: { completionTimeoutMs: 1000 } } }).memory.consolidation.completionTimeoutMs,
+      60_000,
+    );
+    assert.equal(
+      normalizeConfig({ memory: { consolidation: { completionTimeoutMs: 9_999_999 } } }).memory.consolidation.completionTimeoutMs,
+      1_800_000,
+    );
+    assert.equal(
+      normalizeConfig({ memory: { consolidation: { completionTimeoutMs: 'not-a-number' } } }).memory.consolidation.completionTimeoutMs,
+      600_000,
+    );
+  });
+
+  await test('POST /config：日摘要补全超时越界被夹紧，改完要重启', async () => {
+    const res = await call(api, {
+      method: 'POST',
+      url: `${API}/config`,
+      body: { config: { memory: { consolidation: { completionTimeoutMs: 120_000 } } } },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json.config.memory.consolidation.completionTimeoutMs, 120_000);
+    assert.deepEqual(res.json.warnings, [], '合法值不应产生修正告警');
+    assert.ok(res.json.applied.restart.includes('memory'), '非 idleClock 配置要重启生效');
+
+    const clamped = await call(api, {
+      method: 'POST',
+      url: `${API}/config`,
+      body: { config: { memory: { consolidation: { completionTimeoutMs: 10_000 } } } },
+    });
+    assert.equal(clamped.json.config.memory.consolidation.completionTimeoutMs, 60_000);
+    assert.ok(
+      clamped.json.warnings.some((item) => item.path === 'memory.consolidation.completionTimeoutMs'),
+      '被夹紧的字段要逐项回报',
+    );
+
+    // 恢复默认值，避免影响后续接口测试读取到的配置。
+    const reset = await call(api, {
+      method: 'POST',
+      url: `${API}/config`,
+      body: { config: { memory: { consolidation: { completionTimeoutMs: 600_000 } } } },
+    });
+    assert.equal(reset.json.config.memory.consolidation.completionTimeoutMs, 600_000);
   });
 
   await test('POST /config：超范围的值被夹紧，并逐项回报', async () => {
@@ -234,6 +283,8 @@ try {
         space: 'legacy',
         supersedes: ['mem_other'],
         by: 'agent',
+        halfLifeDays: 365,
+        topicCategory: 'other',
       },
     });
     assert.equal(res.statusCode, 200);
@@ -246,15 +297,21 @@ try {
     assert.equal(entry.space, 'master', 'space 不能被客户端指定');
     assert.deepEqual(entry.supersedes, [], 'supersedes 不能被客户端指定');
     assert.equal(entry.by, 'owner');
+    assert.equal(entry.halfLifeDays, 365, 'halfLifeDays 走白名单');
+    assert.deepEqual(entry.sourceRefs.map((ref) => ref.kind), ['manual'], '设置页缺省按 manual 来源记');
   });
 
   await test('POST /memory：带已存在 id 不会覆盖旧条目，返回新 id', async () => {
-    const first = await call(api, { method: 'POST', url: `${API}/memory`, body: { text: '旧条目：写入后不允许被覆盖' } });
+    const first = await call(api, {
+      method: 'POST',
+      url: `${API}/memory`,
+      body: { text: '旧条目：写入后不允许被覆盖', halfLifeDays: 30, topicCategory: 'other' },
+    });
     const oldId = first.json.entry.id;
     const second = await call(api, {
       method: 'POST',
       url: `${API}/memory`,
-      body: { id: oldId, text: '新条目：应该单独存在', tier: 'active' },
+      body: { id: oldId, text: '新条目：应该单独存在', tier: 'active', halfLifeDays: 30, topicCategory: 'other' },
     });
     assert.equal(second.statusCode, 200);
     assert.notEqual(second.json.entry.id, oldId, '应返回新 id');

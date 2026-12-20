@@ -56,15 +56,27 @@ try {
   assert.match(core.persona.get().text, /更简洁/);
 
   // 记忆
-  const added = core.memory.add({ text: '主人正在重构 OneFish 核心', tier: 'active', kind: 'fact', tags: ['项目'] });
+  const addFields = {
+    halfLifeDays: 30,
+    topicCategory: 'other',
+    sourceRefs: [{ day: '2026-11-13', kind: 'manual' }],
+  };
+  const added = await core.memory.add({ text: '主人正在重构 OneFish 核心', tier: 'active', kind: 'fact', tags: ['项目'], ...addFields });
   assert.ok(added.id);
   const found = await core.memory.search('重构', { k: 5 });
   assert.ok(found.some((item) => item.id === added.id), 'search 应能命中新记忆');
   const list = core.memory.list({ limit: 10 });
   assert.ok(list.some((item) => item.id === added.id));
-  const updated = core.memory.update(added.id, { text: '主人正在重构 OneFish 核心（MVP）' });
+  const updated = await core.memory.update(added.id, {
+    text: '主人正在重构 OneFish 核心（MVP）',
+    halfLifeDays: 30,
+    sourceRefs: [{ day: '2026-11-13', kind: 'manual' }],
+  });
   assert.match(updated.text, /MVP/);
-  const removed = core.memory.remove(added.id);
+  const removed = await core.memory.remove(added.id, {
+    sourceRefs: [{ day: '2026-11-13', kind: 'manual' }],
+    actor: 'owner',
+  });
   assert.ok(removed.deletedAt);
   assert.equal(core.memory.list({ includeDeleted: true }).filter((item) => item.id === added.id).length, 1);
   assert.ok(core.memory.stats().deleted >= 1);

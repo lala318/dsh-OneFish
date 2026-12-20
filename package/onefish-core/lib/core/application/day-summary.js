@@ -191,10 +191,13 @@ export function createDaySummarizer({
   workMaxChars = WORK_SUMMARY_MAX_CHARS,
   chunkChars = 6000,
   maxMergeRounds = 4,
+  timeoutMs = 0,
   logger = () => {},
 } = {}) {
   const safeMaxChars = Math.max(1, Number(maxChars) || 1200);
   const safeWorkMaxChars = Math.max(1, Number(workMaxChars) || WORK_SUMMARY_MAX_CHARS);
+  const configuredTimeoutMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 0;
+  const callOptions = configuredTimeoutMs > 0 ? { timeoutMs: configuredTimeoutMs } : undefined;
 
   async function oneCall({ day, dailyTranscript, workTranscript, dailyLimit, workLimit, merge = false }) {
     const answer = await complete(splitSummaryPrompt({
@@ -204,7 +207,7 @@ export function createDaySummarizer({
       dailyMaxChars: dailyLimit,
       workMaxChars: workLimit,
       merge,
-    }));
+    }), callOptions);
     return parseSplitSummary(answer);
   }
 

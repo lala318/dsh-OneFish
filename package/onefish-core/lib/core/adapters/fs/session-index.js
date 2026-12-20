@@ -27,6 +27,59 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(tmp, file);
 }
 
+function normalizeIdList(value, max = 200) {
+  const out = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const id = String(item ?? '').trim().slice(0, 120);
+    if (id && !out.includes(id)) out.push(id);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function normalizeDropped(value, max = 300) {
+  const out = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id ?? '').trim().slice(0, 120);
+    if (!id) continue;
+    out.push({
+      id,
+      reason: String(item.reason ?? '').slice(0, 80),
+      ...(item.winnerId ? { winnerId: String(item.winnerId).slice(0, 120) } : {}),
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function normalizeRecallHistory(value, max = 50) {
+  const list = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    if (!item || typeof item !== 'object') continue;
+    list.push({
+      turn: Number(item.turn) || 0,
+      at: Number(item.at) || 0,
+      ids: normalizeIdList(item.ids, 10),
+      source: String(item.source ?? '').slice(0, 40),
+      reason: String(item.reason ?? '').slice(0, 80),
+      degraded: item.degraded === true,
+      ...(item.shadow === true ? { shadow: true } : {}),
+    });
+  }
+  return list.slice(-max);
+}
+
+function normalizeRecentUserTexts(value, max = 2) {
+  const list = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const text = String(item ?? '').trim();
+    if (!text) continue;
+    list.push(Array.from(text).slice(0, 300).join(''));
+  }
+  return list.slice(-max);
+}
+
 function normalizeEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const day = String(entry.day || '').trim();
@@ -46,6 +99,9 @@ function normalizeEntry(entry) {
       : (Number(entry.bootPackAt || 0) > 0 ? 'injected' : ''),
     bootPackError: typeof entry.bootPackError === 'string' ? entry.bootPackError : '',
     bootPackInjectingAt: Number(entry.bootPackInjectingAt || 0),
+    // ADR-0012：开机包实际注入的记忆 ids / 被预算或去重丢掉的 id + 原因（只存小型诊断）。
+    bootPackMemoryIds: normalizeIdList(entry.bootPackMemoryIds),
+    bootPackMemoryDropped: normalizeDropped(entry.bootPackMemoryDropped),
     lastTimestampTurn: Number(entry.lastTimestampTurn || 0),
     lastTimestampAt: Number(entry.lastTimestampAt || 0),
     timestampInjectingTurn: Number(entry.timestampInjectingTurn || 0),
@@ -54,6 +110,10 @@ function normalizeEntry(entry) {
     lastRecallAt: Number(entry.lastRecallAt || 0),
     lastRecallChars: Number(entry.lastRecallChars || 0),
     lastRecallError: typeof entry.lastRecallError === 'string' ? entry.lastRecallError : '',
+    // ADR-0012：每轮召回决策与历史（只存 ids / 原因，不存消息原文）。
+    lastRecallDecision: String(entry.lastRecallDecision ?? '').slice(0, 80),
+    recallHistory: normalizeRecallHistory(entry.recallHistory),
+    recentUserTexts: normalizeRecentUserTexts(entry.recentUserTexts),
     workspaceAttached: entry.workspaceAttached !== false,
     createdAt: Number(entry.createdAt || 0),
     sealedAt: Number(entry.sealedAt || 0),

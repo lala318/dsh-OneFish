@@ -51,9 +51,17 @@ export function createDshCompletion({
   pollMs = 1_500,
 } = {}) {
   if (!sessionController) return null;
+  const defaultTimeoutMs = Math.max(10_000, Number(timeoutMs) || 180_000);
 
-  async function waitForAnswer(sessionId) {
-    const deadline = Date.now() + Math.max(10_000, Number(timeoutMs) || 180_000);
+  /** 本次调用超时：options.timeoutMs / request.timeoutMs 优先，否则用适配器默认值。 */
+  function resolveTimeoutMs(options = {}, request = {}) {
+    const raw = options?.timeoutMs ?? request?.timeoutMs;
+    if (raw === undefined || raw === null || raw === '') return defaultTimeoutMs;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.max(10_000, Math.floor(n)) : defaultTimeoutMs;
+  }
+
+  async function waitForAnswer(sessionId, deadline, effectiveTimeoutMs) {
     let last = '';
     while (Date.now() < deadline) {
       try {
@@ -71,6 +79,7 @@ export function createDshCompletion({
       }
       await sleep(Math.max(250, Number(pollMs) || 1_500));
     }
+    logger(`记忆整理会话超时：${sessionId}（${effectiveTimeoutMs}ms）`);
     throw new Error(`记忆整理会话超时：${sessionId}`);
   }
 
@@ -81,12 +90,13 @@ export function createDshCompletion({
    * `complete({ system, user })`（记忆提炼）。这里统一收口，避免某一边
    * 传字符串时被解构成两个空字段、发出一条空白 prompt。
    */
-  async function complete(input = {}) {
+  async function complete(input = {}, options = {}) {
     const request = typeof input === 'string' ? { user: input } : (input && typeof input === 'object' ? input : {});
     const system = String(request.system || '').trim();
     const user = String(request.user || '').trim();
     const promptText = [system, user].filter(Boolean).join('\n\n');
     if (!promptText) throw new Error('completion prompt is empty');
+    const effectiveTimeoutMs = resolveTimeoutMs(options, request);
 
     let workspaceId = '';
     let workspaceEntity = null;
@@ -122,13 +132,14 @@ export function createDshCompletion({
       if (typeof sessionController.rename === 'function') {
         try { await sessionController.rename({ sessionId, title: `memory-consolidate-${new Date().toISOString().slice(0, 10)}` }); } catch {}
       }
+      const deadline = Date.now() + effectiveTimeoutMs;
       await sessionController.prompt({
         sessionId,
         requestId: randomUUID(),
         mode: 'queue',
         content: [{ type: 'text', text: promptText }],
-      }, AbortSignal.timeout(Math.max(10_000, Number(timeoutMs) || 180_000)));
-      return await waitForAnswer(sessionId);
+      }, AbortSignal.timeout(effectiveTimeoutMs));
+      return await waitForAnswer(sessionId, deadline, effectiveTimeoutMs);
     } finally {
       try {
         if (workspaceRegistry && typeof workspaceRegistry.archiveSession === 'function') {

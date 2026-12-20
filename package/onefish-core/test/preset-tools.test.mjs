@@ -130,9 +130,18 @@ const memoryPrompt = String(memoryPersona?.config?.prefix || '');
 assert.match(memoryPrompt, /记忆整理分身/);
 assert.match(memoryPrompt, /persona_get/);
 assert.match(memoryPrompt, /mcp__onefish-memory__memory_day_read/);
+assert.match(memoryPrompt, /mcp__onefish-memory__memory_apply_ops/);
 assert.match(memoryPrompt, /不是.*陪聊/, '记忆整理 persona 要写明不是陪聊');
 assert.match(memoryPrompt, /只交一段简短.*小结/, '记忆整理 persona 要写明最后只交小结');
-assert.match(memoryPrompt, /每天最多软删 5 条/);
+assert.match(memoryPrompt, /最多 5 条/);
+assert.match(memoryPrompt, /清单/);
+assert.match(memoryPrompt, /rejected/);
 assert.doesNotMatch(memoryPrompt, /work_start/, '记忆整理分身不应被教用 work_start');
+// ADR-0012：写前引导 + 正文变更 update / supersede 的 relation 说明；记忆整理分身不能调 preflight。
+assert.match(corePrompt, /memory_preflight/, '主会话提示词要教先看写前候选');
+assert.match(corePrompt, /正文变更的 update \/ supersede/, '主会话提示词要说明正文变更需 relation');
+assert.match(memoryPrompt, /正文变更的 update \/ supersede/, '记忆整理提示词要说明正文变更需 relation');
+assert.match(memoryPrompt, /memory_list/, '记忆整理提示词要说明按 topic / ids 补全文');
+assert.doesNotMatch(memoryPrompt, /memory_preflight/, '记忆整理分身不应使用 memory_preflight');
 
 console.log('✅ preset 工具面测试通过');

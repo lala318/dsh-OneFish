@@ -199,9 +199,9 @@ function createRig({ messages = [...DAILY_MESSAGES, ...WORK_MESSAGES, ...INJECTE
   const originalMaintain = core.memory.maintain.bind(core.memory);
   core.memory.maintain = async (input) => { order.push('maintain'); return originalMaintain(input); };
   const originalAdd = core.memory.add.bind(core.memory);
-  core.memory.add = (input) => {
+  core.memory.add = (input, ...rest) => {
     if (String(input?.id || '').startsWith('worklog:')) order.push('worklog');
-    return originalAdd(input);
+    return originalAdd(input, ...rest);
   };
 
   async function consolidate() {
@@ -222,24 +222,27 @@ async function test(name, fn) {
 }
 
 try {
-  await test('整理提示词：日期、只整理日常、软约束和工具名齐全', () => {
+  await test('整理提示词：日期、只整理日常、清单与 memory_apply_ops 规则齐全', () => {
     const prompt = buildMemoryOrganizerPrompt({ day: DAY1 });
     assert.match(prompt, /^帮我整理 2026-12-16 的记忆。/);
     assert.match(prompt, /mcp__onefish-memory__persona_get/);
     assert.match(prompt, /mcp__onefish-memory__memory_day_read/);
     assert.match(prompt, /mcp__onefish-memory__memory_search/);
     assert.match(prompt, /mcp__onefish-memory__memory_list/);
+    assert.match(prompt, /mcp__onefish-memory__memory_apply_ops/);
     assert.match(prompt, /宁缺毋滥/);
     assert.match(prompt, /core 只收身份、边界、长期承诺、不可逆事实/);
     assert.match(prompt, /0–2 条/);
     assert.match(prompt, /3 条也可以/);
     assert.match(prompt, /只整理日常，工作串一律不进记忆/);
-    assert.match(prompt, /不要 update \/ supersede \/ delete 任何 `worklog:`/);
+    assert.match(prompt, /worklog:.*只读/);
     assert.match(prompt, /不记密码、令牌/);
-    assert.match(prompt, /不要写日志流水账/);
-    assert.match(prompt, /每天最多软删 5 条/);
-    assert.match(prompt, /目标.*core.*会被拒绝/);
+    assert.match(prompt, /别写日志流水账/);
+    assert.match(prompt, /最多 5 条/);
+    assert.match(prompt, /core.*软删|delete 软删/);
     assert.match(prompt, /简短小结/);
+    assert.match(prompt, /manifestItemId/);
+    assert.match(prompt, /rejected/);
     assert.throws(() => buildMemoryOrganizerPrompt({ day: 'bad' }), /day/);
   });
 
@@ -286,7 +289,7 @@ try {
     assert.throws(() => core.memoryDay.read({ day: DAY2 }), /没有.*日常原文输入/);
   });
 
-  await test('删除硬权限：core 拒绝、active/knowledge 可删、5 条上限、owner 不占额度、04:00 重置', () => {
+  await test('整理分身删除硬约束：core 可软删且有审计可恢复、active/knowledge 每天 5 条', async () => {
     const temp = tempDir('memory-delete');
     let clock = new Date(2026, 11, 17, 3, 59, 0, 0).getTime();
     const core = createCore({
@@ -295,40 +298,49 @@ try {
       now: () => clock,
       config: { rolloverHour: 4 },
     });
-    const add = (text, tier, kind = 'fact') => core.memory.add({ text, tier, kind, importance: tier === 'core' ? 5 : 3 });
-    const coreEntry = add('身份：我是测试角色', 'core');
-    const active = [add('偏好一', 'active', 'preference'), add('偏好二', 'active', 'preference')];
-    const knowledge = add('黑话一', 'knowledge', 'slang');
+    const add = (text, tier, kind = 'fact') => core.memory.add({
+      text, tier, kind, importance: tier === 'core' ? 5 : 3,
+      halfLifeDays: tier === 'core' ? -1 : 30,
+      topicCategory: 'other',
+      sourceRefs: [{ day: DAY2, kind: 'manual' }],
+    });
+    const src = [{ day: DAY2, kind: 'manual' }];
+    const coreEntry = await add('身份：我是测试角色', 'core');
+    const active = [await add('偏好一', 'active', 'preference'), await add('偏好二', 'active', 'preference')];
+    const knowledge = await add('黑话一', 'knowledge', 'slang');
 
-    const rejected = core.memory.removeByConsolidator(coreEntry.id);
-    assert.equal(rejected.ok, false);
-    assert.equal(rejected.error, 'core 删除需主人批准，请让主人/主会话决定');
-    assert.equal(core.memory.get(coreEntry.id).deletedAt, null, 'core 拒绝不能落盘');
+    // core 不再需要主人逐条批准：整理分身可软删，留审计、可恢复，且不占 active/knowledge 额度。
+    const coreDeleted = await core.memory.removeByConsolidator(coreEntry.id, { sourceRefs: src, reason: '复核后移除' });
+    assert.equal(coreDeleted.ok, true);
+    assert.ok(coreDeleted.entry.deletedAt > 0);
+    assert.equal(coreDeleted.entry.by, 'consolidator');
+    const auditFile = path.join(temp, 'memory', 'audit', 'changes.jsonl');
+    const auditRows = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const delAudit = auditRows.filter((row) => row.op === 'delete' && row.targetId === coreEntry.id).at(-1);
+    assert.ok(delAudit && delAudit.before && delAudit.after && delAudit.sourceRefs);
+    assert.equal(core.memory.get(coreEntry.id).deletedAt > 0, true);
+    const restored = await core.memory.restore(coreEntry.id, { sourceRefs: src, actor: 'consolidator', reason: '恢复' });
+    assert.equal(restored.deletedAt, null);
+    assert.ok(auditRows.concat().length >= 2);
 
-    // 主会话/主人路径：core 仍可软删，且 by=owner，不占整理分身额度。
-    const ownerCore = core.memory.remove(coreEntry.id);
-    assert.ok(ownerCore);
-    assert.equal(core.memory.get(coreEntry.id).by, 'owner');
-    assert.equal(core.memory.get(coreEntry.id).meta?.memoryOrganizer, undefined);
-
-    const first = core.memory.removeByConsolidator(active[0].id);
+    const first = await core.memory.removeByConsolidator(active[0].id, { sourceRefs: src });
     assert.equal(first.ok, true);
-    assert.equal(first.deletedToday, 1);
+    assert.equal(first.deletedToday, 1, 'core 删除不占 5 条额度');
     assert.equal(first.entry.by, 'consolidator');
     assert.equal(first.entry.meta.memoryOrganizer, true);
-    assert.equal(core.memory.removeByConsolidator(knowledge.id).ok, true, 'knowledge 可删');
-    assert.equal(core.memory.remove(active[1].id).by, 'owner', 'owner 删除走原语义');
-    assert.equal(core.memory.removeByConsolidator(active[1].id).ok, false, '已经由 owner 删掉的条目不能再删');
+    assert.equal((await core.memory.removeByConsolidator(knowledge.id, { sourceRefs: src })).ok, true, 'knowledge 可删');
+    assert.equal((await core.memory.remove(active[1].id, { sourceRefs: src, actor: 'owner' })).by, 'owner', 'owner 删除走原语义');
+    assert.equal((await core.memory.removeByConsolidator(active[1].id, { sourceRefs: src })).ok, false, '已经由 owner 删掉的条目不能再删');
 
     // 再删 2 条凑满 5 条整理额度。
-    const extra = [add('偏好三', 'active', 'preference'), add('偏好四', 'active', 'preference')];
-    assert.equal(core.memory.removeByConsolidator(extra[0].id).deletedToday, 3);
-    assert.equal(core.memory.removeByConsolidator(extra[1].id).deletedToday, 4);
-    const fifth = add('偏好五', 'active', 'preference');
-    assert.equal(core.memory.removeByConsolidator(fifth.id).deletedToday, 5);
+    const extra = [await add('偏好三', 'active', 'preference'), await add('偏好四', 'active', 'preference')];
+    assert.equal((await core.memory.removeByConsolidator(extra[0].id, { sourceRefs: src })).deletedToday, 3);
+    assert.equal((await core.memory.removeByConsolidator(extra[1].id, { sourceRefs: src })).deletedToday, 4);
+    const fifth = await add('偏好五', 'active', 'preference');
+    assert.equal((await core.memory.removeByConsolidator(fifth.id, { sourceRefs: src })).deletedToday, 5);
 
-    const sixth = add('偏好六', 'active', 'preference');
-    const over = core.memory.removeByConsolidator(sixth.id);
+    const sixth = await add('偏好六', 'active', 'preference');
+    const over = await core.memory.removeByConsolidator(sixth.id, { sourceRefs: src });
     assert.equal(over.ok, false);
     assert.match(over.error, new RegExp(`最多软删 ${MEMORY_ORGANIZER_MAX_DELETES_PER_DAY} 条`));
     assert.equal(core.memory.get(sixth.id).deletedAt, null, '第 6 条拒绝不能落盘');
@@ -336,7 +348,7 @@ try {
 
     // 04:00 换逻辑日后额度重置。
     clock = new Date(2026, 11, 17, 4, 0, 0, 0).getTime();
-    const nextDay = core.memory.removeByConsolidator(sixth.id);
+    const nextDay = await core.memory.removeByConsolidator(sixth.id, { sourceRefs: src });
     assert.equal(nextDay.ok, true);
     assert.equal(nextDay.deletedToday, 1);
   });
@@ -374,6 +386,12 @@ try {
     assert.equal(trace.prompt.length, 1);
     assert.match(trace.prompt[0].text, /^帮我整理 2026-12-16 的记忆。/);
     assert.match(trace.prompt[0].text, /只整理日常/);
+    assert.match(trace.prompt[0].text, /memory_apply_ops/);
+    assert.match(trace.prompt[0].text, /清单 runId：memory-run:2026-12-16:/);
+    assert.match(trace.prompt[0].text, /msg:1/);
+    assert.ok(fs.existsSync(path.join(temp, 'state', 'memory-runs', `${DAY1}.manifest.json`)), '清单应在创建整理会话前落盘');
+    assert.ok(fs.existsSync(path.join(temp, 'state', 'memory-runs', `${DAY1}.pending.jsonl`)), '整理收尾应落待裁清单文件');
+    assert.equal(fs.readFileSync(path.join(temp, 'state', 'memory-runs', `${DAY1}.pending.jsonl`), 'utf8'), '');
     assert.ok(trace.eventsCalls.get('organizer-1') >= 2, '要先看到过渡话再等到 turn/end');
     assert.deepEqual(trace.archived.map((item) => item.sessionId), ['organizer-1'], '整理结束要归档会话');
 
@@ -390,6 +408,21 @@ try {
     assert.equal(summary, FINAL_SUMMARY);
     assert.doesNotMatch(summary, /我先读一下/);
     assert.equal(core.memoryDay.readSummary(DAY1), FINAL_SUMMARY);
+
+    // 阶段 3：日终流程同时生成只读质量报告，摘要 md 语义不变；plugin.log 写一行摘要。
+    const qualityFile = path.join(temp, 'state', 'memory-runs', `${DAY1}.quality.json`);
+    assert.ok(fs.existsSync(qualityFile), '日终应生成 <day>.quality.json');
+    const quality = JSON.parse(fs.readFileSync(qualityFile, 'utf8'));
+    assert.equal(quality.schema, 'onefish-memory-quality-v1');
+    assert.equal(quality.readOnly, true);
+    assert.equal(quality.day, DAY1);
+    assert.ok(quality.metrics && quality.metrics.tiers && quality.metrics.conflicts);
+    assert.equal(fs.readFileSync(path.join(temp, 'state', 'memory-runs', `${DAY1}.md`), 'utf8').trim(), FINAL_SUMMARY);
+    const pluginLog = fs.readFileSync(path.join(temp, 'logs', 'plugin.log'), 'utf8');
+    assert.match(pluginLog, new RegExp(`记忆质量报告 ${DAY1}`));
+    assert.match(pluginLog, new RegExp(`记忆整理清单已生成：${DAY1}`), '整理清单生成日志应写入 plugin.log');
+    assert.match(pluginLog, new RegExp(`记忆整理完成：${DAY1}`), '整理完成日志应写入 plugin.log');
+    assert.match(pluginLog, new RegExp(`日终整理完成：${DAY1}`), '日终完成日志应写入 plugin.log');
   });
 
   await test('日终失败：整理会话 turn/end=aborted → failures → pending，会话仍归档', async () => {
@@ -401,6 +434,11 @@ try {
     assert.equal(result.memoryConsolidatedAt ?? 0, 0);
     assert.equal(rig.core.session.status().recent.find((item) => item.day === DAY1).status, 'pending');
     assert.equal(fs.existsSync(path.join(rig.temp, 'state', 'memory-runs', `${DAY1}.md`)), false);
+    // 整理失败也生成只读质量报告（记录失败后的盘面/待裁），只记日志不改变 pending 语义。
+    assert.ok(fs.existsSync(path.join(rig.temp, 'state', 'memory-runs', `${DAY1}.quality.json`)), '整理失败也应落只读质量报告');
+    const pluginLog = fs.readFileSync(path.join(rig.temp, 'logs', 'plugin.log'), 'utf8');
+    assert.match(pluginLog, new RegExp(`记忆质量报告 ${DAY1}`));
+    assert.match(pluginLog, new RegExp(`日终整理未完成：${DAY1}`), '日终失败应写入 plugin.log');
     assert.deepEqual(rig.trace.archived.map((item) => item.sessionId), ['organizer-1']);
   });
 
@@ -412,6 +450,62 @@ try {
     assert.match(result.failures.join(' '), /记忆整理：.*超时/);
     assert.equal(result.memoryConsolidatedAt ?? 0, 0);
     assert.deepEqual(rig.trace.archived.map((item) => item.sessionId), ['organizer-1']);
+    const pluginLog = fs.readFileSync(path.join(rig.temp, 'logs', 'plugin.log'), 'utf8');
+    assert.match(pluginLog, /记忆整理会话超时：organizer-1/, '超时原因应写入 plugin.log');
+    assert.match(pluginLog, new RegExp(`日终整理未完成：${DAY1}`), '日终失败应写入 plugin.log');
+  });
+
+  await test('整理会话超时日志：适配器的 logger 收到带时长超时行', async () => {
+    const logs = [];
+    const controller = {
+      async create() { return { sessionId: 'timeout-organizer-1' }; },
+      async rename() {},
+      async prompt() {},
+      async events() { return { records: [] }; },
+      async closeSession() {},
+    };
+    const organizer = createDshMemoryOrganizer({
+      sessionController: controller,
+      logger: (line) => logs.push(String(line)),
+      timeoutMs: 40,
+      pollMs: 5,
+    });
+    await assert.rejects(
+      () => organizer.organize({ day: DAY1, prompt: '整理记忆' }),
+      /记忆整理会话超时：timeout-organizer-1/,
+    );
+    assert.ok(
+      logs.some((line) => line.includes('记忆整理会话超时：timeout-organizer-1（40ms）')),
+      '超时日志应带会话 id 和实际超时值',
+    );
+  });
+
+  await test('整理分身失败但已提交的 rejected op 仍固化进主人待裁清单', async () => {
+    const rig = createRig();
+    const { core, temp } = rig;
+    rig.memoryOrganizer.organize = async (input) => {
+      // 会话在清单生成后调用 organize：这里模拟分身提交了一条被拒 op，然后会话失败。
+      const applied = await core.memoryApply.apply({
+        day: input.day,
+        runId: input.runId,
+        ops: [{
+          op: 'add', manifestItemId: 'msg:999', text: '失败日被拒条目', tier: 'active', kind: 'fact',
+          halfLifeDays: 30, topicCategory: 'other', sourceRefs: [{ day: DAY1, seq: 1 }], reason: '测试',
+        }],
+      });
+      assert.equal(applied.rejected.length, 1);
+      throw new Error('organizer failed after reject');
+    };
+    const result = await rig.consolidate();
+    assert.equal(result.status, 'pending');
+    assert.match(result.failures.join(' '), /organizer failed after reject/);
+    const pendingFile = path.join(temp, 'state', 'memory-runs', `${DAY1}.pending.jsonl`);
+    assert.ok(fs.existsSync(pendingFile), '失败也要落待裁清单');
+    const rows = fs.readFileSync(pendingFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].code, 'manifest-item-unknown');
+    assert.equal(rows[0].attemptedOp.text, '失败日被拒条目');
+    assert.ok(rows[0].reason && rows[0].suggestion);
   });
 
   await test('无日常素材：不调用整理分身，直接记完成', async () => {

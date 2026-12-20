@@ -31,14 +31,29 @@ import { createIdleStore } from './adapters/fs/idle-store.js';
 import { createBootPackService } from './application/boot-pack.js';
 import { createBoardService } from './application/board.js';
 import { createMemoryDayService } from './application/memory-day.js';
+import { createMemoryManifestService } from './application/memory-manifest.js';
+import { createMemoryApplyService } from './application/memory-apply-ops.js';
+import { createMemoryQualityService } from './application/memory-quality.js';
 import { createRecallService } from './application/recall.js';
 import { createComponentRegistry } from './application/components.js';
 import { createIdleClockService } from './application/idle.js';
 import { createReminderService } from './application/reminders.js';
 import { createPromptScheduler } from './application/prompt-scheduler.js';
 import { createReminderStore } from './adapters/fs/reminder-store.js';
-import { DEFAULT_CONFIG } from './domain/config.js';
-import { loadConfig } from './adapters/fs/config.js';
+import { DEFAULT_CONFIG, normalizeConfig, configDeprecationWarnings } from './domain/config.js';
+import { readConfigRaw } from './adapters/fs/config.js';
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeConfig(base, patch) {
+  const out = { ...(isPlainObject(base) ? base : {}) };
+  for (const [key, value] of Object.entries(isPlainObject(patch) ? patch : {})) {
+    out[key] = isPlainObject(value) && isPlainObject(out[key]) ? mergeConfig(out[key], value) : value;
+  }
+  return out;
+}
 
 export function createCore({
   home = '',
@@ -54,7 +69,9 @@ export function createCore({
   const paths = createCorePaths({ home, repoRoot });
   ensureCoreDirs(paths);
 
-  const config = { ...DEFAULT_CONFIG, ...loadConfig(paths.configFile), ...configOverride };
+  const rawConfig = mergeConfig(readConfigRaw(paths.configFile), configOverride);
+  for (const warning of configDeprecationWarnings(rawConfig)) logger(`配置弃用告警：${warning}`);
+  const config = normalizeConfig(rawConfig);
   if (!config.workspacePath) config.workspacePath = paths.workspacePath;
   const personaStore = createPersonaStore({ paths });
   const memoryStore = createMemoryStore({ paths, logger });
@@ -72,6 +89,7 @@ export function createCore({
     logger,
     now,
     rolloverHour: config.rolloverHour,
+    config,
     vectorFactory: (space) => createMemoryVectorIndex({
       space,
       embedding,
@@ -79,11 +97,35 @@ export function createCore({
     }),
   });
   const memoryRunStore = createMemoryRunStore({ paths, logger });
-  const memoryDay = createMemoryDayService({ store: memoryRunStore, logger });
-  const archive = createArchiveService({ paths, logger });
+  const memoryDay = createMemoryDayService({ store: memoryRunStore, logger: log });
+  const memoryManifest = createMemoryManifestService({
+    memory,
+    memoryDay,
+    runStore: memoryRunStore,
+    config,
+    now,
+    logger: log,
+  });
+  const memoryApply = createMemoryApplyService({
+    memory,
+    runStore: memoryRunStore,
+    config,
+    now,
+    logger: log,
+  });
+  const memoryQuality = createMemoryQualityService({
+    memory,
+    runStore: memoryRunStore,
+    config,
+    now,
+    logger: log,
+    // 日终质量摘要固定写一行到 plugin.log（与 doctor 共用同一份度量/格式）。
+    logLine: (...args) => log(...args),
+  });
+  const archive = createArchiveService({ paths, logger: log });
   const workLog = createWorkLog({
     paths,
-    logger,
+    logger: log,
     now,
     rolloverHour: config.rolloverHour,
   });
@@ -92,7 +134,7 @@ export function createCore({
     persona,
   });
   const bootPack = createBootPackService({ persona, memory, archive, workLog, board, config, now });
-  const recall = createRecallService({ memory, config, logger });
+  const recall = createRecallService({ memory, persona, config, logger });
   // 预热 embedding：第一次向量检索要加载本地模型，放到后台，别等第一轮召回时才卡。
   try {
     const warm = setTimeout(() => {
@@ -114,18 +156,28 @@ export function createCore({
     memoryMaintenance: ({ day }) => memory.maintain({ day }),
     memoryOrganizer,
     memoryDay,
+    memoryManifest,
+    memoryApply,
+    memoryQuality,
     // worklog:<day> 记忆条目直接走当前当值角色的记忆空间（ADR-0010 §4.1）。
-    memoryAdd: (entry) => memory.add(entry),
+    // 日终系统代码生成，带可信 system 标记（ADR-0011：免 topic / 配额 / 相似门禁，
+    // halfLifeDays 由 memory.systemHalfLifeDays 配置固定给）；普通写入走不到这里。
+    memoryAdd: (entry, options = {}) => memory.add(entry, { ...options, system: true, actor: options.actor || 'system' }),
     dayClassifier,
     daySummarizer: typeof memoryComplete === 'function'
-      ? createDaySummarizer({ complete: memoryComplete, maxChars: config.digestMaxChars, logger })
+      ? createDaySummarizer({
+        complete: memoryComplete,
+        maxChars: config.digestMaxChars,
+        timeoutMs: config.memory?.consolidation?.completionTimeoutMs || 0,
+        logger: log,
+      })
       : null,
     // 日终第 3 次调用：工作记录 + 工作摘要 → 3–5 条项目级结论（ADR-0010 §3.5 / §4.1）。
     workConclusionExtractor: typeof memoryComplete === 'function'
-      ? createWorkConclusionExtractor({ complete: memoryComplete, logger })
+      ? createWorkConclusionExtractor({ complete: memoryComplete, logger: log })
       : null,
     config,
-    logger,
+    logger: log,
     now,
   });
   const idle = createIdleClockService({
@@ -185,7 +237,7 @@ export function createCore({
     try { logger(line); } catch {}
   }
 
-  return { paths, config, persona, memory, memoryDay, board, session, archive, workLog, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
+  return { paths, config, persona, memory, memoryDay, memoryManifest, memoryApply, memoryQuality, board, session, archive, workLog, bootPack, recall, idle, reminders, scheduler, embedding, components, health, log };
 }
 
 export { createCorePaths, resolveCoreHome } from './adapters/fs/paths.js';

@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCore } from './core/index.js';
-import { DEFAULT_CONFIG, normalizeConfig, normalizeDayKey } from './core/index.js';
+import { DEFAULT_CONFIG, normalizeConfig, normalizeDayKey, dayKeyOf } from './core/index.js';
 import { createDshSessionAdapter } from './core/adapters/dsh/session-adapter.js';
 import { createDshCompletion } from './core/adapters/dsh/completion.js';
 import { createDshMemoryOrganizer } from './core/adapters/dsh/memory-organizer.js';
@@ -45,6 +45,13 @@ export function createBrokerSessionController(sessionController, { timeoutMs = 1
 }
 
 export async function apply(ctx) {
+  // completion / organizer / session 适配器在 core 之前创建；等 core 就绪后把日志桥到
+  // core.log（写 plugin.log），避免这些关键路径只输出 console.log。
+  let coreLog = null;
+  const toPluginLog = (...args) => {
+    if (coreLog) { coreLog(...args); return; }
+    console.log('[onefish-core]', ...args);
+  };
   let sessionAdapter = null;
   let workspaceRegistry = null;
   let sessions = null;
@@ -59,7 +66,7 @@ export async function apply(ctx) {
       sessionController: ctx.sessionController,
       workspaceRegistry,
       sessions,
-      logger: (...args) => console.log('[onefish-core]', ...args),
+      logger: toPluginLog,
     });
   } catch (error) {
     console.log(`[onefish-core] 会话适配器不可用：${error?.message ?? error}`);
@@ -71,7 +78,7 @@ export async function apply(ctx) {
     sessions,
     preset: 'onefish-core',
     cwd: REPO_ROOT,
-    logger: (...args) => console.log('[onefish-core]', ...args),
+    logger: toPluginLog,
   });
 
   // 日终记忆整理改走 onefish-memory 分身会话；分类/摘要/工作结论仍用 core preset
@@ -82,7 +89,7 @@ export async function apply(ctx) {
       workspaceRegistry,
       preset: 'onefish-memory',
       cwd: REPO_ROOT,
-      logger: (...args) => console.log('[onefish-core]', ...args),
+      logger: toPluginLog,
     })
     : null;
 
@@ -105,6 +112,7 @@ export async function apply(ctx) {
       }
       : null,
   });
+  coreLog = (...args) => core.log(args.map((arg) => String(arg)).join(' '));
   const disposers = [];
   const componentHandles = [];
 
@@ -518,7 +526,10 @@ export async function apply(ctx) {
 
   // ── 记忆写接口的输入白名单 ──────────────────────────────────────
   /** 设置页能写的字段；id / status / space / supersedes / by 等一律由 Core 决定。 */
-  const MEMORY_WRITE_KEYS = ['tier', 'kind', 'tags', 'importance'];
+  const MEMORY_WRITE_KEYS = [
+    'tier', 'kind', 'tags', 'importance', 'halfLifeDays', 'topicCategory', 'topic', 'topicRole',
+    'topicNote', 'sourceRefs', 'sourceDays', 'sourceEventIds', 'occurredAt', 'reviewAt', 'reason',
+  ];
 
   function memoryCreateInput(body) {
     const source = isPlainObject(body) ? body : {};
@@ -527,6 +538,15 @@ export async function apply(ctx) {
       if (source[key] !== undefined) input[key] = source[key];
     }
     return input;
+  }
+
+  /** 设置页/主人路径没有对话 seq：允许按非对话来源 kind=manual 记（ADR-0011 §3）。 */
+  function withOwnerSourceRefs(payload) {
+    if (Array.isArray(payload?.sourceRefs) && payload.sourceRefs.length) return payload;
+    return {
+      ...payload,
+      sourceRefs: [{ day: dayKeyOf(Date.now(), { rolloverHour: core.config.rolloverHour }), kind: 'manual' }],
+    };
   }
 
   function route(kind, pathname, handler) {
@@ -667,30 +687,50 @@ export async function apply(ctx) {
     if (pathname === `${API_PREFIX}/memory` && req.method === 'GET') {
       const tier = String(url.searchParams.get('tier') ?? '');
       const q = String(url.searchParams.get('q') ?? '');
+      const status = String(url.searchParams.get('status') ?? '') || undefined;
       const limit = Number(url.searchParams.get('limit') ?? 30);
-      json(res, 200, { ok: true, entries: core.memory.list({ tier, q, limit }), stats: core.memory.stats() });
+      json(res, 200, { ok: true, entries: core.memory.list({ tier, q, limit, status }), stats: core.memory.stats() });
       return;
     }
     if (pathname === `${API_PREFIX}/memory` && req.method === 'POST') {
       const body = await readBody(req);
       const input = memoryCreateInput(body);
       if (!input.text.trim()) { json(res, 400, { ok: false, error: '记忆内容不能为空' }); return; }
-      const entry = core.memory.add({ ...input, by: 'owner' });
-      json(res, 200, { ok: true, entry });
+      try {
+        const entry = await core.memory.add(withOwnerSourceRefs({ ...input, by: 'owner' }), { actor: 'owner' });
+        json(res, 200, { ok: true, entry });
+      } catch (error) {
+        json(res, 400, { ok: false, error: String(error?.message ?? error), candidates: error?.candidates || [] });
+      }
       return;
     }
     if (pathname === `${API_PREFIX}/memory/update` && req.method === 'POST') {
       const body = await readBody(req);
-      const entry = body?.id ? core.memory.update(String(body.id), body) : null;
-      if (!entry) { json(res, 404, { ok: false, error: '没有找到记忆' }); return; }
-      json(res, 200, { ok: true, entry });
+      try {
+        const patch = memoryCreateInput(body);
+        const patchInput = isPlainObject(body) && body.text === undefined ? { ...patch, text: undefined } : patch;
+        // 保留 update 可能带的 status（设置页/主会话显式状态变化，走服务层审计）。
+        if (isPlainObject(body) && body.status !== undefined) patchInput.status = body.status;
+        if (isPlainObject(body) && body.meta !== undefined) patchInput.meta = body.meta;
+        const entry = body?.id ? await core.memory.update(String(body.id), withOwnerSourceRefs(patchInput), { actor: 'owner' }) : null;
+        if (!entry) { json(res, 404, { ok: false, error: '没有找到记忆' }); return; }
+        json(res, 200, { ok: true, entry });
+      } catch (error) {
+        json(res, 400, { ok: false, error: String(error?.message ?? error), candidates: error?.candidates || [] });
+      }
       return;
     }
     if (pathname === `${API_PREFIX}/memory/delete` && req.method === 'POST') {
       const body = await readBody(req);
-      const entry = body?.id ? core.memory.remove(String(body.id)) : null;
-      if (!entry) { json(res, 404, { ok: false, error: '没有找到记忆' }); return; }
-      json(res, 200, { ok: true, entry });
+      try {
+        const entry = body?.id
+          ? await core.memory.remove(String(body.id), withOwnerSourceRefs({ sourceRefs: body?.sourceRefs, reason: body?.reason, actor: 'owner' }))
+          : null;
+        if (!entry) { json(res, 404, { ok: false, error: '没有找到记忆' }); return; }
+        json(res, 200, { ok: true, entry });
+      } catch (error) {
+        json(res, 400, { ok: false, error: String(error?.message ?? error), candidates: error?.candidates || [] });
+      }
       return;
     }
     if (pathname === `${API_PREFIX}/memory/maintain` && req.method === 'POST') {

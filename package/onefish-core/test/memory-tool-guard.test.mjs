@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 记忆整理分身运行时工具面兜底：
- *   - onefish-memory 只保留白名单 8 个 mcp__onefish-memory__ 工具；
+ *   - onefish-memory 只保留白名单 5 个 mcp__onefish-memory__ 工具；
  *   - 通用资源工具 / 其它工具全部摘掉，白名单不误伤；
  *   - tools/change 增量补摘、重入 guard、restrict 失败回滚；
  *   - 插件加载时补摘存量记忆会话；
@@ -95,21 +95,18 @@ function createHarness({ live = [] } = {}) {
   };
 }
 
-// 白名单本身：正好 8 个，且都带 onefish-memory 的 MCP 前缀。
-  assert.equal(MEMORY_TOOL_WHITELIST.length, 8);
+// 白名单本身：正好 5 个，且都带 onefish-memory 的 MCP 前缀。
+  assert.equal(MEMORY_TOOL_WHITELIST.length, 5);
   assert.deepEqual([...MEMORY_TOOL_WHITELIST].sort(), [
-    'mcp__onefish-memory__memory_add',
+    'mcp__onefish-memory__memory_apply_ops',
     'mcp__onefish-memory__memory_day_read',
-    'mcp__onefish-memory__memory_delete',
     'mcp__onefish-memory__memory_list',
     'mcp__onefish-memory__memory_search',
-    'mcp__onefish-memory__memory_supersede',
-    'mcp__onefish-memory__memory_update',
     'mcp__onefish-memory__persona_get',
   ]);
   assert.ok(MEMORY_TOOL_WHITELIST.every((name) => name.startsWith('mcp__onefish-memory__')));
 
-  // agent/created：memory agent 只剩白名单 8 个（至少三个通用资源工具必摘）。
+  // agent/created：memory agent 只剩白名单 5 个（至少三个通用资源工具必摘）。
   {
     const harness = createHarness({ live: [] });
     harness.register();
@@ -130,7 +127,7 @@ function createHarness({ live = [] } = {}) {
     for (const allowed of ALLOWED) assert.ok(!deny.includes(allowed), `白名单工具不能被摘：${allowed}`);
     for (const resource of RESOURCE_TOOLS) assert.ok(deny.includes(resource), `通用资源工具必须被摘：${resource}`);
     const remaining = names.filter((name) => !deny.includes(name)).sort();
-    assert.deepEqual(remaining, ALLOWED, '运行时只剩白名单 8 个工具');
+    assert.deepEqual(remaining, ALLOWED, '运行时只剩白名单 5 个工具');
     assert.ok(harness.logs.some((line) => line.includes('记忆整理分身工具面已收紧') && line.includes('agent-memory-1')));
   }
 
@@ -161,7 +158,7 @@ function createHarness({ live = [] } = {}) {
   {
     const harness = createHarness({ live: [] });
     harness.register();
-    const names = [...ALLOWED.slice(0, 7), ...RESOURCE_TOOLS]; // 故意缺最后一个白名单工具
+    const names = [...ALLOWED.slice(0, 4), ...RESOURCE_TOOLS]; // 故意缺最后一个白名单工具
     const agent = makeAgent('agent-memory-inc', 'onefish-memory', names);
     harness.liveAgents.push(agent.agent);
     harness.agentCreated(agent.agent);

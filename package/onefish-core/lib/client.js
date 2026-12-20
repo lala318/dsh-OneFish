@@ -132,6 +132,9 @@ window.__ModuleLoader__.load({
       const [memoryTier, setMemoryTier] = useState("");
       const [newText, setNewText] = useState("");
       const [newTier, setNewTier] = useState("active");
+      const [newHalfLife, setNewHalfLife] = useState("");
+      const [newCategory, setNewCategory] = useState("other");
+      const [newTopic, setNewTopic] = useState("");
 
       const [config, setConfig] = useState(null);
       const [configDraft, setConfigDraft] = useState(null);
@@ -261,10 +264,29 @@ window.__ModuleLoader__.load({
 
       async function addMemory() {
         if (!newText.trim()) return;
+        const halfLifeDays = Number(newHalfLife);
+        if (!Number.isInteger(halfLifeDays) || (halfLifeDays !== -1 && halfLifeDays <= 0)) {
+          setError("halfLifeDays 必须填正整数或 -1（永不衰减）");
+          return;
+        }
+        const stable = ["canon", "preference", "commitment", "open_loop", "decision"].includes(newCategory);
+        if (stable && !newTopic.trim()) {
+          setError("五类稳定事实（canon/preference/commitment/open_loop/decision）必须填 topic");
+          return;
+        }
         setBusy("memory"); clearFlash();
         try {
-          await api("/memory", { method: "POST", body: JSON.stringify({ text: newText.trim(), tier: newTier, by: "owner" }) });
+          const payload = {
+            text: newText.trim(),
+            tier: newTier,
+            halfLifeDays,
+            topicCategory: newCategory,
+            by: "owner",
+          };
+          if (newTopic.trim()) payload.topic = newTopic.trim();
+          await api("/memory", { method: "POST", body: JSON.stringify(payload) });
           setNewText("");
+          setNewTopic("");
           flash("记忆已写入");
           await loadMemory(memoryQuery, memoryTier);
         } catch (e) {
@@ -627,6 +649,25 @@ window.__ModuleLoader__.load({
               h("option", { value: "active" }, "active"),
               h("option", { value: "core" }, "core"),
               h("option", { value: "knowledge" }, "knowledge")),
+            h("input", {
+              style: { ...C.input, width: "120px" },
+              placeholder: "半衰期天数 / -1",
+              value: newHalfLife,
+              onChange: (e) => setNewHalfLife(e.target.value),
+            }),
+            h("select", { style: { ...C.input, width: "130px" }, value: newCategory, onChange: (e) => setNewCategory(e.target.value) },
+              h("option", { value: "other" }, "other"),
+              h("option", { value: "canon" }, "canon"),
+              h("option", { value: "preference" }, "preference"),
+              h("option", { value: "commitment" }, "commitment"),
+              h("option", { value: "open_loop" }, "open_loop"),
+              h("option", { value: "decision" }, "decision")),
+            h("input", {
+              style: { ...C.input, width: "150px" },
+              placeholder: "topic（五类必填）",
+              value: newTopic,
+              onChange: (e) => setNewTopic(e.target.value),
+            }),
             h("button", { style: C.btn, disabled: busy === "memory" || !newText.trim(), onClick: addMemory }, "写入")),
           h("div", { style: { ...C.label, marginBottom: "8px" } },
             `共 ${stats.total ?? memories.length} 条 · core ${stats.core ?? 0} · active ${stats.active ?? 0} · knowledge ${stats.knowledge ?? 0}`),
@@ -648,6 +689,10 @@ window.__ModuleLoader__.load({
         const c = configDraft;
         const dirty = JSON.stringify(c) !== JSON.stringify(config);
         const recall = c.recall || {};
+        const bootMemory = c.bootMemory || {};
+        const writePreflight = c.writePreflight || {};
+        const writeGate = c.memory?.writeGate || {};
+        const consolidation = c.memory?.consolidation || {};
         const embedding = c.embedding || {};
         return h("div", null,
           h("div", { style: { ...C.hint, marginBottom: "10px" } },
@@ -658,29 +703,65 @@ window.__ModuleLoader__.load({
             h(Field, { text: "标题前缀" }, textInput(c.titlePrefix, (v) => setConfigValue("titlePrefix", v), "OneFish")),
             h(Field, { text: "工作区标题" }, textInput(c.workspaceTitle, (v) => setConfigValue("workspaceTitle", v), "onefish")),
             h(Field, { text: "工作区路径", hint: "日会话落在哪个 DSH 工作区" }, textInput(c.workspacePath, (v) => setConfigValue("workspacePath", v), "留空用默认"))),
-          h(Section, { title: "开机包与人格", desc: "开机包每轮注入，太长会吃 token。" },
+          h(Section, { title: "开机包与人格", desc: "开机包每轮注入，太长会吃 token。记忆池是 core + active 单池单预算。" },
             h(Field, { text: "开机包上限（字）" }, numInput(c.bootMaxChars, (v) => setConfigValue("bootMaxChars", v), { min: 1000, max: 12000, step: 100 })),
             h(Field, { text: "人格卡上限（字）" }, numInput(c.personaMaxChars, (v) => setConfigValue("personaMaxChars", v), { min: 200, max: 6000, step: 100 })),
             h(Field, { text: "日记摘要上限（字）" }, numInput(c.digestMaxChars, (v) => setConfigValue("digestMaxChars", v), { min: 200, max: 4000, step: 100 })),
             h(Field, { text: "单页历史条数" }, numInput(c.historyPageMessages, (v) => setConfigValue("historyPageMessages", v), { min: 1, max: 1000 })),
-            h(Field, { text: "历史最多页数" }, numInput(c.historyMaxPages, (v) => setConfigValue("historyMaxPages", v), { min: 1, max: 200 }))),
+            h(Field, { text: "历史最多页数" }, numInput(c.historyMaxPages, (v) => setConfigValue("historyMaxPages", v), { min: 1, max: 200 })),
+            h(Field, { text: "启用【长期记忆】单块" }, toggle(bootMemory.enabled !== false, (v) => setConfigValue("bootMemory.enabled", v), "core + active 合并单池")),
+            h(Field, { text: "记忆池条数上限" }, numInput(bootMemory.maxItems ?? 22, (v) => setConfigValue("bootMemory.maxItems", v), { min: 1, max: 200 })),
+            h(Field, { text: "记忆池字数上限" }, numInput(bootMemory.maxChars ?? 2700, (v) => setConfigValue("bootMemory.maxChars", v), { min: 100, max: 100000, step: 100 })),
+            h(Field, { text: "同 topic current 去重" }, toggle(bootMemory.topicDedupe !== false, (v) => setConfigValue("bootMemory.topicDedupe", v), "五类稳定事实只留现行版"))),
           h(Section, { title: "整理与时间戳", desc: "自动整理把日会话压成记忆；关掉就全靠手动。" },
             h(Field, { text: "自动整理" }, toggle(c.autoConsolidate !== false, (v) => setConfigValue("autoConsolidate", v), "会话封存时自动整理")),
             h(Field, { text: "启动时补整理" }, toggle(c.consolidateOnBootstrap !== false, (v) => setConfigValue("consolidateOnBootstrap", v), "开机时补昨天没整理的")),
+            h(Field, { text: "日摘要补全超时（毫秒）", hint: "60s–1800s；只放宽日摘要，分类/结论/整理不变；改完要重启插件" },
+              numInput(consolidation.completionTimeoutMs ?? 600000, (v) => setConfigValue("memory.consolidation.completionTimeoutMs", v), { min: 60000, max: 1800000, step: 1000 })),
             h(Field, { text: "时间戳" }, toggle(c.timestamp?.enabled !== false, (v) => setConfigValue("timestamp.enabled", v), "每轮注入当前时间"))),
-          h(Section, { title: "每轮记忆召回", desc: "回答前先捞几条旧记忆；关掉能省一点延迟。" },
+          h(Section, { title: "每轮记忆召回", desc: "证据门 + 可见集 + 整条预算；宁可少，不要噪声。" },
             h(Field, { text: "启用召回" }, toggle(recall.enabled !== false, (v) => setConfigValue("recall.enabled", v), "每轮自动召回")),
-            h(Field, { text: "条数 topK（1–6）" }, numInput(recall.topK, (v) => setConfigValue("recall.topK", v), { min: 1, max: 6 })),
-            h(Field, { text: "向量最低分（0–1）" }, numInput(recall.minScore, (v) => setConfigValue("recall.minScore", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "词面最低分（0–1）" }, numInput(recall.lexicalMinScore, (v) => setConfigValue("recall.lexicalMinScore", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "相关度下限（0–1）" }, numInput(recall.minRelevance, (v) => setConfigValue("recall.minRelevance", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "超时（毫秒）", hint: "超时就用词面兜底" }, numInput(recall.timeoutMs, (v) => setConfigValue("recall.timeoutMs", v), { min: 100, max: 5000, step: 50 })),
-            h(Field, { text: "注入上限（字）" }, numInput(recall.maxChars, (v) => setConfigValue("recall.maxChars", v), { min: 200, max: 2000, step: 50 })),
-            h(Field, { text: "最短查询（字）" }, numInput(recall.minQueryChars, (v) => setConfigValue("recall.minQueryChars", v), { min: 2, max: 200 })),
-            h(Field, { text: "最长查询（字）" }, numInput(recall.maxQueryChars, (v) => setConfigValue("recall.maxQueryChars", v), { min: 100, max: 4000, step: 50 })),
+            h(Field, { text: "模式 mode", hint: "enforce 注入；shadow 只记本来会选什么；off 关闭" },
+              h("select", { style: { ...C.input, width: "150px" }, value: recall.mode || "enforce", onChange: (e) => setConfigValue("recall.mode", e.target.value) },
+                h("option", { value: "enforce" }, "enforce"),
+                h("option", { value: "shadow" }, "shadow"),
+                h("option", { value: "off" }, "off"))),
+            h(Field, { text: "条数 topK（1–6）" }, numInput(recall.topK ?? 3, (v) => setConfigValue("recall.topK", v), { min: 1, max: 6 })),
+            h(Field, { text: "语义门槛 semanticMinCos" }, numInput(recall.semanticMinCos ?? 0.72, (v) => setConfigValue("recall.semanticMinCos", v), { min: 0, max: 1, step: 0.05 })),
+            h(Field, { text: "双通道语义下限" }, numInput(recall.dualChannelSemanticMinCos ?? 0.55, (v) => setConfigValue("recall.dualChannelSemanticMinCos", v), { min: 0, max: 1, step: 0.05 })),
+            h(Field, { text: "词面门槛（IDF）" }, numInput(recall.lexicalMinScore ?? 0.55, (v) => setConfigValue("recall.lexicalMinScore", v), { min: 0, max: 1, step: 0.05 })),
+            h(Field, { text: "topic 命中语义下限" }, numInput(recall.topicMatchMinSemantic ?? 0.67, (v) => setConfigValue("recall.topicMatchMinSemantic", v), { min: 0, max: 1, step: 0.05 })),
+            h(Field, { text: "纯语义门最少 anchors", hint: "与词面下限二选一；0 关闭该侧" }, numInput(recall.semanticGuardMinAnchors ?? 2, (v) => setConfigValue("recall.semanticGuardMinAnchors", v), { min: 0, max: 50 })),
+            h(Field, { text: "纯语义门词面下限", hint: "与 anchors 下限二选一" }, numInput(recall.semanticGuardMinLexical ?? 0.15, (v) => setConfigValue("recall.semanticGuardMinLexical", v), { min: 0, max: 1, step: 0.01 })),
+            h(Field, { text: "泛化 tag 出现率上限", hint: "活跃 core+active 池内出现率超过此值的 tag 不作为 topicMatch 证据；1 关闭" }, numInput(recall.topicMatchTagMaxShare ?? 0.05, (v) => setConfigValue("recall.topicMatchTagMaxShare", v), { min: 0, max: 1, step: 0.01 })),
+            h(Field, { text: "向量降级词面门槛" }, numInput(recall.lexicalOnlyMinScore ?? 0.65, (v) => setConfigValue("recall.lexicalOnlyMinScore", v), { min: 0, max: 1, step: 0.05 })),
+            h(Field, { text: "超时（毫秒）", hint: "超时取消检索并安静跳过" }, numInput(recall.timeoutMs ?? 600, (v) => setConfigValue("recall.timeoutMs", v), { min: 100, max: 5000, step: 50 })),
+            h(Field, { text: "整段最多字数" }, numInput(recall.maxChars ?? 600, (v) => setConfigValue("recall.maxChars", v), { min: 100, max: 4000, step: 50 })),
+            h(Field, { text: "单条最多字数" }, numInput(recall.maxItemChars ?? 1200, (v) => setConfigValue("recall.maxItemChars", v), { min: 100, max: 8000, step: 50 })),
+            h(Field, { text: "最短正文（字）" }, numInput(recall.minContentChars ?? 3, (v) => setConfigValue("recall.minContentChars", v), { min: 1, max: 200 })),
+            h(Field, { text: "最长查询（字）" }, numInput(recall.maxQueryChars ?? 800, (v) => setConfigValue("recall.maxQueryChars", v), { min: 100, max: 4000, step: 50 })),
+            h(Field, { text: "上下文轮数" }, numInput(recall.contextTurns ?? 2, (v) => setConfigValue("recall.contextTurns", v), { min: 0, max: 10 })),
+            h(Field, { text: "上下文上限（字）" }, numInput(recall.contextMaxChars ?? 300, (v) => setConfigValue("recall.contextMaxChars", v), { min: 20, max: 4000, step: 10 })),
+            h(Field, { text: "召回冷却轮数" }, numInput(recall.repeatCooldownTurns ?? 12, (v) => setConfigValue("recall.repeatCooldownTurns", v), { min: 0, max: 1000 })),
+            h(Field, { text: "排除开机包看过的条目" }, toggle(recall.excludeBootMemory !== false, (v) => setConfigValue("recall.excludeBootMemory", v), "本会话不再召回")),
+            h(Field, { text: "社交句词表", hint: "英文逗号分隔；整句社交句硬跳过" },
+              textInput((recall.socialWords || []).join(","), (v) => setConfigValue("recall.socialWords", v.split(",").map((x) => x.trim()).filter(Boolean)), "早上好,你好,在吗")),
+            h(Field, { text: "称呼词", hint: "角色名会自动带入，可加常用昵称" },
+              textInput((recall.addressWords || []).join(","), (v) => setConfigValue("recall.addressWords", v.split(",").map((x) => x.trim()).filter(Boolean)), "鱼鱼,咕咕")),
+            h(Field, { text: "语气词" },
+              textInput((recall.socialParticles || []).join(","), (v) => setConfigValue("recall.socialParticles", v.split(",").map((x) => x.trim()).filter(Boolean)), "呀,啊,呢")),
             h(Field, { text: "首轮不召回" }, toggle(recall.skipFirstTurn !== false, (v) => setConfigValue("recall.skipFirstTurn", v), "第一轮跳过")),
             h(Field, { text: "跳过的前缀", hint: "英文逗号分隔" },
-              textInput((recall.skipPrefixes || []).join(","), (v) => setConfigValue("recall.skipPrefixes", v.split(",").map((x) => x.trim()).filter(Boolean)), "【空闲】,【开机包】"))),
+              textInput((recall.skipPrefixes || []).join(","), (v) => setConfigValue("recall.skipPrefixes", v.split(",").map((x) => x.trim()).filter(Boolean)), "【空闲】,【开机包】,【记忆召回】"))),
+          h(Section, { title: "写入与写前候选", desc: "memory_preflight 只读；正文变更的 update / supersede 走相似候选门禁。" },
+            h(Field, { text: "启用写前候选工具" }, toggle(writePreflight.enabled !== false, (v) => setConfigValue("writePreflight.enabled", v), "memory_preflight")),
+            h(Field, { text: "写前每桶条数" }, numInput(writePreflight.limit ?? 20, (v) => setConfigValue("writePreflight.limit", v), { min: 1, max: 100 })),
+            h(Field, { text: "写前总字数预算" }, numInput(writePreflight.maxChars ?? 12000, (v) => setConfigValue("writePreflight.maxChars", v), { min: 100, max: 200000, step: 500 })),
+            h(Field, { text: "正文变更门禁", hint: "只控制 update / supersede 正文变更" },
+              h("select", { style: { ...C.input, width: "150px" }, value: writeGate.updateSupersede || "enforce", onChange: (e) => setConfigValue("memory.writeGate.updateSupersede", e.target.value) },
+                h("option", { value: "enforce" }, "enforce"),
+                h("option", { value: "shadow" }, "shadow"),
+                h("option", { value: "off" }, "off")))),
           h(Section, { title: "向量模型", desc: "留空用默认缓存目录；改完要重启插件。" },
             h(Field, { text: "运行时目录 runtimeDir" }, textInput(embedding.runtimeDir, (v) => setConfigValue("embedding.runtimeDir", v), "留空 = ~/.dsh/cache/onefish/runtime/onnx-embed")),
             h(Field, { text: "模型目录 modelDir" }, textInput(embedding.modelDir, (v) => setConfigValue("embedding.modelDir", v), "留空 = 同上目录下的模型"))),

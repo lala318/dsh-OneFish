@@ -207,19 +207,23 @@ try {
 
     // 整理器整批里混入一条改写：跳过它，正常 op 照常落库。
     const core = createCore({ home: temp, repoRoot: path.resolve(import.meta.dirname, '../..') });
-    core.memory.add({
+    await core.memory.add({
       id: `worklog:${DAY1}`,
       text: '工作摘要原文',
       tier: 'active',
       kind: 'fact',
       sourceDays: [DAY1],
+      sourceRefs: [{ day: DAY1, kind: 'worklog' }],
       meta: { worklog: true, day: DAY1, source: 'work-log' },
-    });
-    const applied = core.memory.applyConsolidation({
+    }, { system: true, actor: 'system' });
+    const applied = await core.memory.applyConsolidation({
       day: DAY1,
       ops: [
         { op: 'update', id: `worklog:${DAY1}`, text: '改写工作摘要', confidence: 0.9 },
-        { op: 'add', text: '主人今天想要早点睡', tier: 'active', kind: 'fact', confidence: 0.9 },
+        {
+          op: 'add', text: '主人今天想要早点睡', tier: 'active', kind: 'fact', confidence: 0.9,
+          halfLifeDays: 30, topicCategory: 'other', sourceRefs: [{ day: DAY1, kind: 'manual' }],
+        },
       ],
     });
     assert.equal(applied.ok, true);
@@ -278,7 +282,7 @@ try {
     // 同 id 重复写入是替换：force 重跑会重写摘要，记忆条目跟着刷新，仍只有一条。
     let addCalls = 0;
     const originalAdd = core.memory.add;
-    core.memory.add = (input) => { addCalls += 1; return originalAdd(input); };
+    core.memory.add = (input, ...rest) => { addCalls += 1; return originalAdd(input, ...rest); };
     let forced;
     try {
       forced = await core.session.consolidateDay(DAY1, { force: true });
@@ -355,8 +359,8 @@ try {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onefish-worklog-idem-'));
     tempDirs.push(temp);
     const core = createCore({ home: temp, repoRoot: path.resolve(import.meta.dirname, '../..') });
-    core.memory.add(buildWorklogMemory({ day: DAY1, text: '- 第一版' }));
-    core.memory.add(buildWorklogMemory({ day: DAY1, text: '- 第二版' }));
+    await core.memory.add(buildWorklogMemory({ day: DAY1, text: '- 第一版' }), { system: true, actor: 'system' });
+    await core.memory.add(buildWorklogMemory({ day: DAY1, text: '- 第二版' }), { system: true, actor: 'system' });
     const rows = core.memory.list({ tier: 'active', limit: 100 }).filter((row) => row.id === `worklog:${DAY1}`);
     assert.equal(rows.length, 1, '同 id 写入应替换而不是新增');
     assert.equal(rows[0].text, '第二版');

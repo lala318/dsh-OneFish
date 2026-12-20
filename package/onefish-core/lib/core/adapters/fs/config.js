@@ -14,6 +14,16 @@ function readJson(file) {
   }
 }
 
+export function readConfigRaw(file) {
+  try {
+    let text = fs.readFileSync(file, 'utf8');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    return JSON.parse(text) || {};
+  } catch {
+    return {};
+  }
+}
+
 export function loadConfig(file) {
-  return normalizeConfig(readJson(file) || {});
+  return normalizeConfig(readConfigRaw(file));
 }

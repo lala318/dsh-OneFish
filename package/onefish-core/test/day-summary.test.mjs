@@ -79,4 +79,28 @@ function dailyAnswer(text) {
   assert.equal(chunks[1], 'b\nc');
 }
 
+// 5) timeoutMs：日摘要补全单独透传超时，其他未配置调用保持默认
+{
+  const seen = [];
+  const s = createDaySummarizer({
+    complete: async (prompt, options) => {
+      seen.push(options);
+      return dailyAnswer('- 带超时');
+    },
+    timeoutMs: 600_000,
+  });
+  await s.summarize({ day: '2026-11-20', messages: [{ role: 'user', text: '今天有点累' }] });
+  assert.deepEqual(seen, [{ timeoutMs: 600_000 }]);
+
+  const defaults = [];
+  const d = createDaySummarizer({
+    complete: async (prompt, options) => {
+      defaults.push(options);
+      return dailyAnswer('- 默认');
+    },
+  });
+  await d.summarize({ day: '2026-11-20', messages: [{ role: 'user', text: '今天有点累' }] });
+  assert.deepEqual(defaults, [undefined], '未配置 timeoutMs 时不额外传调用选项');
+}
+
 console.log('✅ 日摘要压缩测试通过');

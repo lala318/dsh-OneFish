@@ -201,10 +201,12 @@ export function buildConsolidatePrompt({
     '8. 没有值得记的内容就返回 {"ops":[]}。',
     '9. 不要从对话里重复提炼工作内容：当天的工作事实由 `worklog:<day>` 这条工作摘要条目承载；对话里的工作串（派活、仓库名、commit、文件路径、worker 标题、测试/部署结果、排障过程）一律忽略，不新建、不改写相关条目。',
     '10. `worklog:` 前缀的条目是系统条目，只读：不要 update / forget / pin / unpin / merge / supersede；碰到冲突直接跳过。',
+    '11. ADR-0011 写入要求：add / 改写正文的 update / supersede 必须带 `halfLifeDays`（正整数或 -1，永不衰减；没有默认档）；所有写入必须带 `sourceRefs`（对话来源 `[{"day":"YYYY-MM-DD","seq":123}]`，非对话来源 `[{"day":"YYYY-MM-DD","kind":"manual|review|migration|worklog|system"}]`）；必须带 `topicCategory`（canon / preference / commitment / open_loop / decision 五类稳定事实必须带归一化后的 `topic`；其他类别可用 other / event / emotion / meme 等）；`topicRole` 只接受 current / scoped，scoped 必须带非空 `topicNote` 和 `reason`；`kind=open_loop` 必须带 `reviewAt`（YYYY-MM-DD）；`occurredAt` 可选（YYYY-MM-DD）。',
+    '12. 相似候选只做粗筛，不能只凭相似度判断：五类稳定事实的 add 若与现有 active 条目相似，必须为每个候选给出 `relation`/`relations` 判定（`{candidateId,type:"entailment|contradiction|neutral",reason}`）。蕴含/重复不要 add，改走 reinforce 或合并；矛盾/极性反转不要 add，改走 update / supersede；中立/声明不同事实必须写理由。命中同 topic 现行版时只能 update / supersede，或用 scoped + topicNote 并存。',
     '',
     '可用 op：add / update / merge / forget / pin / unpin / supersede。',
     'JSON 格式：',
-    '{"ops":[{"op":"add|update|merge|forget|pin|unpin|supersede","id":"已有条目 id（update/forget/pin/unpin/supersede 必填）","ids":["merge 的 2 个以上已有 id"],"space":"master","kind":"fact|preference|relation|commitment|open_loop|slang|meme|sticker|other","tier":"core|active|knowledge","text":"压缩后的一句话（add/update/merge/supersede 必填）","tags":["…"],"importance":1-5,"sourceDays":["YYYY-MM-DD"],"sourceEventIds":["…"],"confidence":0.0-1.0,"reason":"为什么这么整理","ownerRequested":false}]}',
+    '{"ops":[{"op":"add|update|merge|forget|pin|unpin|supersede","id":"已有条目 id（update/forget/pin/unpin/supersede 必填）","ids":["merge 的 2 个以上已有 id"],"space":"master","kind":"fact|preference|relation|commitment|open_loop|slang|meme|sticker|other","tier":"core|active|knowledge","text":"压缩后的一句话（add/update/merge/supersede 必填）","tags":["…"],"importance":1-5,"sourceDays":["YYYY-MM-DD"],"sourceEventIds":["…"],"sourceRefs":[{"day":"YYYY-MM-DD","seq":1}],"occurredAt":"YYYY-MM-DD","halfLifeDays":30,"topicCategory":"canon|preference|commitment|open_loop|decision|other","topic":"归一化主题","topicRole":"current|scoped","topicNote":"scoped 适用范围","reviewAt":"YYYY-MM-DD","relation":{"candidateId":"候选 id","type":"entailment|contradiction|neutral","reason":"理由"},"confidence":0.0-1.0,"reason":"为什么这么整理","ownerRequested":false}]}',
   ].join('\n');
 
   const user = [
@@ -367,6 +369,18 @@ function normalizeRawOp(raw, { existingById = new Map(), day = '' } = {}) {
     sourceEventIds,
     confidence,
     reason,
+    // ADR-0011 新增字段原样透传给 memory 服务层校验，不在整理器里另加默认值。
+    sourceRefs: raw.sourceRefs,
+    halfLifeDays: raw.halfLifeDays,
+    topicCategory: raw.topicCategory,
+    topic: raw.topic,
+    topicRole: raw.topicRole,
+    topicNote: raw.topicNote,
+    occurredAt: raw.occurredAt,
+    reviewAt: raw.reviewAt,
+    relation: raw.relation,
+    relations: raw.relations,
+    status: raw.status,
   };
   // 只在明确要求时携带，避免正常输出里多一个无意义字段。
   if (ownerRequested) op.ownerRequested = true;

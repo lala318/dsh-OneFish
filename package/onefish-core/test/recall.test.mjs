@@ -16,6 +16,7 @@ process.on('exit', () => {
   try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
 });
 const now = new Date(2026, 10, 19, 22, 50, 0, 0).getTime();
+const memoryBase = { halfLifeDays: 30, topicCategory: 'other', sourceRefs: [{ day: '2026-11-19', kind: 'manual' }] };
 
 function makeAdapter() {
   return {
@@ -79,8 +80,16 @@ test('userMessageText：从 DSH user/message data 取文本', () => {
 test('召回服务：命中注入、短消息/空闲前缀不注入', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter);
-  core.memory.add({ text: '主人 2027 年 12 月参加考研，考数一，学校还没定', tier: 'active', kind: 'fact', tags: ['考研', '学业'] });
-  core.memory.add({ text: '今天中午吃的是西红柿炒鸡蛋', tier: 'active', kind: 'fact', tags: ['吃饭'] });
+  await core.memory.add({ text: '主人 2027 年 12 月参加考研，考数一，学校还没定', tier: 'active', kind: 'fact', tags: ['考研', '学业'], ...memoryBase });
+  await core.memory.add({ text: '今天中午吃的是西红柿炒鸡蛋', tier: 'active', kind: 'fact', tags: ['吃饭'], ...memoryBase });
+  // 让 tag 出现率低于默认的泛化 tag 阈值（1/20 = 5% 不超阈值），模拟真实活跃池。
+  for (let index = 0; index < 18; index += 1) {
+    await core.memory.add({
+      text: `无关填充条目 ${index + 1}`,
+      tier: 'active', kind: 'fact',
+      ...memoryBase,
+    });
+  }
 
   const ok = await core.recall.build({ text: '考研数一 2027 还剩多少时间' });
   assert.equal(ok.reason, 'ok');
@@ -99,7 +108,7 @@ test('召回服务：命中注入、短消息/空闲前缀不注入', async () =
 test('召回服务：关闭后不产出', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter, { recall: { enabled: false } });
-  core.memory.add({ text: '主人 2027 年 12 月参加考研', tier: 'active', kind: 'fact' });
+  await core.memory.add({ text: '主人 2027 年 12 月参加考研', tier: 'active', kind: 'fact', ...memoryBase });
   const built = await core.recall.build({ text: '考研的事，2027 年才考对吧' });
   assert.equal(built.reason, 'disabled');
   assert.equal(built.text, '');
@@ -108,7 +117,7 @@ test('召回服务：关闭后不产出', async () => {
 test('召回服务：词面兜底阈值太高时不注入', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter, { recall: { lexicalMinScore: 0.99, minScore: 0.99 } });
-  core.memory.add({ text: '主人 2027 年 12 月参加考研，考数一', tier: 'active', kind: 'fact' });
+  await core.memory.add({ text: '主人 2027 年 12 月参加考研，考数一', tier: 'active', kind: 'fact', ...memoryBase });
   const built = await core.recall.build({ text: '考研数一 2027 还剩多少时间' });
   assert.equal(built.reason, 'no-hit');
 });
@@ -116,7 +125,7 @@ test('召回服务：词面兜底阈值太高时不注入', async () => {
 test('会话注入：首轮不召回，第二轮注入一次，同轮不重复', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter);
-  core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'] });
+  await core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'], ...memoryBase });
   const entry = await core.session.ensureToday();
   const id = entry.sessionId;
 
@@ -125,6 +134,10 @@ test('会话注入：首轮不召回，第二轮注入一次，同轮不重复',
   });
   assert.deepEqual(first.parts.map((part) => part.kind), ['boot', 'time'], '首轮只有开机包和时间戳');
   core.session.confirmBootPack({ sessionId: id, chars: first.parts[0].text.length });
+  // 首轮开机包里的条目本会话不再召回；这里再加一条没进 boot 的相关记忆验证召回。
+  await core.memory.add({
+    text: '主人 2027 年 12 月参加考研，数学考数一，第二轮复习', tier: 'active', kind: 'fact', tags: ['考研', '复习'], ...memoryBase,
+  });
 
   const second = await core.session.prepareContext({
     sessionId: id, turn: 2, step: 1, userText: '考研数一 2027 怎么安排', hasUserMessage: true,
@@ -143,7 +156,7 @@ test('会话注入：首轮不召回，第二轮注入一次，同轮不重复',
 test('会话注入：非活动会话、非首 step、短消息/前缀不召回', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter);
-  core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'] });
+  await core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'], ...memoryBase });
   const entry = await core.session.ensureToday();
   const id = entry.sessionId;
   const first = await core.session.prepareContext({
@@ -172,7 +185,7 @@ test('会话注入：非活动会话、非首 step、短消息/前缀不召回',
 test('会话注入：召回构建失败只记录，不影响时间戳', async () => {
   const adapter = makeAdapter();
   const core = createTestCore(adapter);
-  core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'] });
+  await core.memory.add({ text: '主人 2027 年 12 月参加考研，数学考数一', tier: 'active', kind: 'fact', tags: ['考研'], ...memoryBase });
   const entry = await core.session.ensureToday();
   const first = await core.session.prepareContext({
     sessionId: entry.sessionId, turn: 1, step: 1, userText: '第一天', hasUserMessage: true,

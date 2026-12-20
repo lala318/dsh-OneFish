@@ -1,36 +1,25 @@
 /**
- * 每轮记忆召回：把和这句用户消息最相关的几条记忆拼成一段 developer/message，
- * 在同一轮里注入日会话。
+ * 每轮记忆召回（ADR-0012 §3）：把「当前消息 + 最近用户原话」交给共享候选引擎，
+ * 由证据门 / 可见集 / 整条预算挑出少数旧记忆，再拼成一段注入上下文。
  *
- * 打分优先用 memory.search 的向量+词面混合结果（本地 ONNX，预热后 30ms 上下）；
- * 向量不可用时退回纯词面匹配（中文按二元组），保证没有 embedding 也能召回。
- * 只召回 core / active，knowledge（梗、黑话）默认不进来。
+ * 本文件只负责：触发硬跳过、600ms 硬超时（AbortSignal 取消）、shadow / enforce、
+ * 注入文本渲染与诊断；候选、打分、门槛与预算在 memory.retrieve 的 recall policy。
  */
-import { DEFAULT_CONFIG } from '../domain/config.js';
+import { normalizeConfig } from '../domain/config.js';
+import { INJECTED_PREFIXES } from '../domain/day-messages.js';
+import {
+  queryTokens,
+  socialSentenceResult,
+  renderRecallBlock,
+} from '../domain/memory-retrieval.js';
 
-function truncate(text, max) {
-  const value = String(text || '').trim();
-  if (!value || value.length <= max) return value;
-  return `${value.slice(0, Math.max(0, max - 1))}…`;
-}
+export { queryTokens };
 
 function normalize(text) {
   return String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-/** 词面兜底：拉丁词 + 中文二元组。 */
-export function queryTokens(query) {
-  const text = normalize(query);
-  const tokens = new Set();
-  for (const word of text.match(/[a-z0-9][a-z0-9._-]{1,}/g) || []) tokens.add(word);
-  const cjk = text.match(/[\u4e00-\u9fff]+/g) || [];
-  for (const run of cjk) {
-    if (run.length === 1) tokens.add(run);
-    for (let i = 0; i + 1 < run.length; i += 1) tokens.add(run.slice(i, i + 2));
-  }
-  return [...tokens];
-}
-
+/** 旧测试 / 手工兜底用的词面相关度（非新自动召回口径；保留导出只为兼容）。 */
 export function lexicalRelevance(tokens, row) {
   if (!tokens.length) return 0;
   const haystack = normalize(`${row?.text || ''} ${(row?.tags || []).join(' ')}`);
@@ -42,78 +31,149 @@ export function lexicalRelevance(tokens, row) {
   return matched / tokens.length;
 }
 
-export function createRecallService({ memory, config = DEFAULT_CONFIG, logger = () => {} } = {}) {
-  const options = { ...DEFAULT_CONFIG.recall, ...(config?.recall || {}) };
+export function createRecallService({ memory, persona = null, config = {}, logger = () => {} } = {}) {
+  const options = normalizeConfig(config && typeof config === 'object' ? config : {}).recall;
 
+  function currentAddressWords() {
+    const names = [...(options.addressWords || [])];
+    try {
+      const cur = typeof persona?.current === 'function' ? persona.current() : null;
+      if (cur?.name) names.push(String(cur.name));
+    } catch {}
+    try {
+      const card = typeof persona?.get === 'function' ? persona.get() : null;
+      if (card?.name) names.push(String(card.name));
+    } catch {}
+    return [...new Set(names.map((name) => String(name ?? '').trim()).filter(Boolean))];
+  }
+
+  function socialSkip(text) {
+    return socialSentenceResult(text, {
+      socialWords: options.socialWords,
+      addressWords: currentAddressWords(),
+      socialParticles: options.socialParticles,
+      socialMaxChars: options.socialMaxChars,
+    });
+  }
+
+  /** 硬跳过（确定性，不做“像不像招呼”的模糊意图判断）。 */
   function skipReason(text) {
-    const value = String(text || '').trim();
+    const value = String(text ?? '').trim();
     if (!value) return 'empty';
-    if (value.length < Number(options.minQueryChars || 0)) return 'short';
-    for (const prefix of options.skipPrefixes || []) {
-      if (prefix && value.startsWith(prefix)) return `prefix:${prefix}`;
+    const prefixes = [...new Set([
+      ...(options.skipPrefixes || []),
+      ...INJECTED_PREFIXES,
+    ])].map((prefix) => String(prefix ?? '').trim()).filter(Boolean);
+    for (const prefix of prefixes) {
+      if (value.startsWith(prefix)) return `prefix:${prefix}`;
     }
+    if (Array.from(value).length < Number(options.minContentChars || 3)) return 'short';
+    if (socialSkip(value).skip) return 'social';
     return '';
   }
 
-  function allowed(row) {
-    return row.tier === 'core' || row.tier === 'active';
-  }
-
-  /** 词面兜底打分（向量不可用或没命中时才用）。 */
-  function lexicalPick(query) {
-    const tokens = queryTokens(query);
-    if (!tokens.length) return [];
-    const rows = typeof memory?.recallCandidates === 'function' ? memory.recallCandidates() : [];
-    const scored = [];
-    for (const row of rows) {
-      if (!allowed(row)) continue;
-      const relevance = lexicalRelevance(tokens, row);
-      if (!relevance) continue;
-      const score = 0.7 * relevance + 0.3 * Number(row.score || 0);
-      if (score < Number(options.lexicalMinScore || 0.35)) continue;
-      scored.push({ ...row, relevance, finalScore: score, source: 'lexical' });
+  /**
+   * 异步构建；返回 { text, items, reason, decision, degraded, source, diagnostics, shadow?, wouldText? }。
+   * text 为空表示这轮不注入（shadow / 硬跳过 / 超时 / 无命中 / 降级无命中）。
+   */
+  async function build({
+    text,
+    context = [],
+    visibleIds = [],
+    seen = [],
+    turn = 0,
+    signal = null,
+  } = {}) {
+    if (options.enabled === false || options.mode === 'off') {
+      return {
+        text: '', items: [], reason: 'disabled', decision: 'disabled', degraded: false,
+        source: 'retrieve', diagnostics: { purpose: 'recall', skipped: 'disabled' },
+      };
     }
-    scored.sort((a, b) => b.finalScore - a.finalScore);
-    return scored.slice(0, Number(options.topK) || 3);
-  }
+    const skip = skipReason(text);
+    if (skip) {
+      const decision = skip.startsWith('prefix:') ? 'prefix' : skip;
+      return {
+        text: '', items: [], reason: skip, decision, degraded: false,
+        source: 'retrieve', diagnostics: { purpose: 'recall', skipped: skip },
+      };
+    }
 
-  function fromSearchRows(rows) {
-    return rows
-      .filter((row) => allowed(row)
-        && Number(row.score || 0) >= Number(options.minScore || 0)
-        && Number(row.relevance || 0) >= Number(options.minRelevance || 0))
-      .slice(0, Number(options.topK) || 3)
-      .map((row) => ({ ...row, finalScore: Number(row.score || 0), source: 'search' }));
-  }
-
-  /** 异步构建；返回 { text, items, reason }。text 为空表示这轮不注入。 */
-  async function build({ text } = {}) {
-    if (options.enabled === false) return { text: '', items: [], reason: 'disabled' };
-    const reason = skipReason(text);
-    if (reason) return { text: '', items: [], reason };
-    const query = String(text || '').trim().slice(0, Number(options.maxQueryChars) || 800);
-    let picked = [];
-    let source = 'search';
+    const timeoutMs = Math.max(100, Number(options.timeoutMs) || 600);
+    const controller = new AbortController();
+    let timer = null;
+    let outerAbort = null;
+    if (signal) {
+      outerAbort = () => { try { controller.abort(); } catch {} };
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', outerAbort, { once: true });
+    }
+    let timedOut = false;
+    const timeoutPromise = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try { controller.abort(); } catch {}
+        resolve({ timedOut: true });
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+    let outcome;
     try {
-      const rows = typeof memory?.search === 'function'
-        ? await memory.search(query, { k: Math.max(6, Number(options.topK) * 3) })
-        : [];
-      picked = fromSearchRows(rows);
+      const retrievePromise = Promise.resolve().then(() => memory.retrieve({
+        purpose: 'recall',
+        query: text,
+        context,
+        visibleIds,
+        seen,
+        signal: controller.signal,
+      })).then((result) => ({ result }));
+      outcome = await Promise.race([retrievePromise, timeoutPromise]);
     } catch (error) {
-      logger(`记忆召回检索失败，退词面兜底：${error?.message ?? error}`);
+      const message = String(error?.message ?? error);
+      logger(`记忆召回检索失败：${message}`);
+      return {
+        text: '', items: [], reason: 'error', decision: 'error', degraded: true,
+        source: 'retrieve', error: message,
+        diagnostics: { purpose: 'recall', degraded: true, degradeReason: 'error', error: message },
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && outerAbort) signal.removeEventListener('abort', outerAbort);
     }
-    if (!picked.length) {
-      picked = lexicalPick(query);
-      source = 'lexical';
+    if (outcome?.timedOut || timedOut) {
+      logger(`记忆召回超时（${timeoutMs}ms），已取消本轮检索`);
+      return {
+        text: '', items: [], reason: 'timeout', decision: 'timeout', degraded: true,
+        source: 'retrieve', diagnostics: { purpose: 'recall', degraded: true, degradeReason: 'timeout' },
+      };
     }
-    if (!picked.length) return { text: '', items: [], reason: 'no-hit' };
-    const lines = picked.map((row) => `- [${row.tier}] ${truncate(row.text, 150)}`);
-    let output = `【记忆召回】可能相关的旧记忆（按当前消息自动挑出）\n${lines.join('\n')}`;
-    if (output.length > Number(options.maxChars || 600)) output = truncate(output, Number(options.maxChars) || 600);
-    return { text: output, items: picked, source, reason: 'ok' };
+    const result = outcome?.result || {};
+    const items = Array.isArray(result.items) ? result.items : [];
+    const diagnostics = result.diagnostics && typeof result.diagnostics === 'object' ? result.diagnostics : {};
+    const degraded = Boolean(diagnostics.degraded);
+    if (!items.length) {
+      const decision = degraded ? 'degraded' : 'no-hit';
+      return {
+        text: '', items: [], reason: decision, decision, degraded,
+        source: 'retrieve', diagnostics,
+      };
+    }
+    const fullText = renderRecallBlock(items);
+    const shadow = options.mode === 'shadow';
+    if (shadow) {
+      return {
+        text: '', wouldText: fullText, wouldItems: items, items,
+        reason: 'ok', decision: 'ok', degraded, shadow: true,
+        source: 'retrieve', diagnostics,
+      };
+    }
+    return {
+      text: fullText, items, reason: 'ok', decision: 'ok', degraded,
+      shadow: false, source: 'retrieve', diagnostics,
+    };
   }
 
-  return { build, skipReason, options };
+  return { build, skipReason, socialSkip, options };
 }
 
 /** 从 DSH user/message 事件里取纯文本。 */

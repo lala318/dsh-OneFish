@@ -2,11 +2,12 @@
  * 每日开机包：新日会话的显式上下文。
  *
  * 只拼文本，不写会话；由宿主通过 DSH developer/message 注入到日会话。
- * 内容优先级：留言板 → 核心记忆 → 人格卡 → 主动记忆 → 昨日摘要 → 近期工作 → 近期档案 → 使用说明。
+ * 内容优先级：留言板 → 长期记忆（core + active 单池，ADR-0012）→ 人格卡 → 昨天 → 近期工作 → 近期档案 → 使用说明。
  */
 import { shiftDay } from '../domain/day.js';
 import { DEFAULT_CONFIG } from '../domain/config.js';
 import { usableMessages } from '../domain/day-messages.js';
+import { renderBootBlock } from '../domain/memory-retrieval.js';
 
 const RECENT_WORK_DAYS = 7;
 const RECENT_WORK_MAX_CHARS = 250;
@@ -239,15 +240,33 @@ export function createBootPackService({ persona, memory, archive, workLog = null
     return recentWorkSection(rows);
   }
 
+  /** 只取一个 memory 块（ADR-0012）：boot policy 的 retrieve 结果；兼容旧 stub。 */
+  function memoryData() {
+    if (typeof memory?.retrieve === 'function') {
+      try {
+        const result = memory.retrieve({ purpose: 'boot' });
+        const items = Array.isArray(result?.items) ? result.items : [];
+        return {
+          items,
+          text: renderBootBlock(items),
+          diagnostics: result?.diagnostics && typeof result.diagnostics === 'object' ? result.diagnostics : {},
+        };
+      } catch {
+        return { items: [], text: '', diagnostics: {} };
+      }
+    }
+    const legacy = memory?.blocks?.() || {};
+    return { items: [], text: legacy.memory || '', diagnostics: {} };
+  }
+
   function build({ day, workspace = null } = {}) {
+    return buildDetailed({ day, workspace }).text;
+  }
+
+  function buildDetailed({ day, workspace = null } = {}) {
     const currentDay = String(day || '').trim();
     if (!currentDay) throw new Error('boot pack requires day');
-    const blocks = [];
-    blocks.push(`【OneFish 开机包】${currentDay}`);
-    if (workspace?.workspaceTitle) blocks.push(`【工作区】${workspace.workspaceTitle}`);
-    blocks.push(`【时间】${new Date(now()).toLocaleString()}`);
 
-    // 开机第一眼：当前角色的留言板（空板不出段）。放在核心记忆之前。
     let boardText = '';
     try {
       boardText = board?.read?.()?.text || '';
@@ -255,52 +274,78 @@ export function createBootPackService({ persona, memory, archive, workLog = null
       boardText = '';
     }
     const boardBlock = boardSection(boardText);
-    if (boardBlock) blocks.push(boardBlock);
-
-    const memoryBlocks = memory?.blocks?.() || {};
-    if (memoryBlocks.core) blocks.push(memoryBlocks.core);
-
     const card = persona?.get?.();
-    if (card?.text) {
-      blocks.push(`【人格卡】${card.name ? `（${card.name}）` : ''}\n${truncate(card.text, options.personaMaxChars)}`);
-    }
-
-    if (memoryBlocks.active) blocks.push(memoryBlocks.active);
-
+    const personaBlock = card?.text
+      ? `【人格卡】${card.name ? `（${card.name}）` : ''}\n${truncate(card.text, options.personaMaxChars)}`
+      : '';
     const yesterday = shiftDay(currentDay, -1);
     const yesterdayText = yesterdaySection(yesterday).text;
-    if (yesterdayText) {
-      blocks.push(`【昨天 ${yesterday}】\n${yesterdayText}`);
-    }
-
-    // ADR-0010 §4.2：最近 7 天有工作记录才加这一段，没有就一个块都不 push。
+    const yesterdayBlock = yesterdayText ? `【昨天 ${yesterday}】\n${yesterdayText}` : '';
     const recentWorkText = recentWork(currentDay);
-    if (recentWorkText) blocks.push(recentWorkText);
-
     const recent = (archive?.listDays?.() || [])
       .filter((item) => item < currentDay)
       .slice(0, 7);
-    if (recent.length) blocks.push(`【近期档案】${recent.join('、')}`);
-
-    blocks.push([
+    const recentArchiveBlock = recent.length ? `【近期档案】${recent.join('、')}` : '';
+    const usageBlock = [
       '【使用方式】',
       '- 消息可能来自 DSH 原生对话窗口或频道组件；以消息里的【频道】和组件提供的上下文为准。',
       '- 来自 DSH 窗口时，文本直接显示；来自频道时，使用当前可用的频道发送工具，不要把回复只写在 DSH 窗口。',
-      '- 人格卡、核心记忆和主动记忆已经在本开机包里；不需要每轮重复调用 persona_get。',
+      '- 人格卡和【长期记忆】已经在本开机包里；【长期记忆】里的 [kind] 只表示类别，不是优先级；需要更多时用 mcp__onefish-core__memory_search。',
       '- 需要更多记忆时用 mcp__onefish-core__memory_search；全量历史用 mcp__onefish-core__memory_archive_search。',
       '- 写/改/删记忆用 mcp__onefish-core__memory_add / memory_update / memory_delete；列表用 memory_list。',
       '- 留言板用 mcp__onefish-core__board_read / board_write 读写。',
       '- 你不写文件、不跑命令：需要查代码、改文件、跑命令、跑测试、操作电脑时，用 work_start 交给工作会话；普通文件内容和图片可以用 read / read_image 直接看。',
       '- 工作会话看不到这段对话，task 里要写清工作目录、目标、验收标准；完成后会自动通知你，细节用 work_read 查。',
       '- 不要声称完成了没有执行的操作；转述工作会话的结果时以它的真实输出为准。',
-    ].join('\n'));
+    ].join('\n');
 
-    blocks.push('【此刻】今天第一次打开日会话。');
+    const memory = memoryData();
+    let memoryItems = memory.items.slice();
+    const memoryDropped = [...(Array.isArray(memory.diagnostics?.dropped) ? memory.diagnostics.dropped : [])];
 
-    let out = blocks.filter(Boolean).join('\n\n');
+    const assemble = (memoryText) => {
+      const blocks = [];
+      blocks.push(`【OneFish 开机包】${currentDay}`);
+      if (workspace?.workspaceTitle) blocks.push(`【工作区】${workspace.workspaceTitle}`);
+      blocks.push(`【时间】${new Date(now()).toLocaleString()}`);
+      if (boardBlock) blocks.push(boardBlock);
+      if (memoryText) blocks.push(memoryText);
+      if (personaBlock) blocks.push(personaBlock);
+      if (yesterdayBlock) blocks.push(yesterdayBlock);
+      if (recentWorkText) blocks.push(recentWorkText);
+      if (recentArchiveBlock) blocks.push(recentArchiveBlock);
+      blocks.push(usageBlock);
+      blocks.push('【此刻】今天第一次打开日会话。');
+      return blocks.filter(Boolean).join('\n\n');
+    };
+
+    let memoryText = renderBootBlock(memoryItems);
+    let out = assemble(memoryText);
+    // 整包超出 bootMaxChars：先从 memory 池已选条目里按 standing 从低到高整条丢，直到能放下或池为空。
+    while (out.length > options.bootMaxChars && memoryItems.length) {
+      let lowestIndex = 0;
+      for (let index = 1; index < memoryItems.length; index += 1) {
+        if ((Number(memoryItems[index].standing) || 0) < (Number(memoryItems[lowestIndex].standing) || 0)) lowestIndex = index;
+      }
+      const [removed] = memoryItems.splice(lowestIndex, 1);
+      memoryDropped.push({ id: removed.id, reason: 'bootMaxChars' });
+      memoryText = renderBootBlock(memoryItems);
+      out = assemble(memoryText);
+    }
     if (out.length > options.bootMaxChars) out = truncate(out, options.bootMaxChars);
-    return out;
+    const memoryChars = memoryItems.reduce((sum, item) => sum + Array.from(String(item.text ?? '')).length, 0);
+    return {
+      text: out,
+      items: memoryItems,
+      memoryIds: memoryItems.map((item) => item.id),
+      memoryDropped,
+      memoryChars,
+      memoryBlock: memoryText,
+      memoryDegraded: Boolean(memory.diagnostics?.degraded),
+      memoryDiagnostics: memory.diagnostics,
+      diagnostics: memory.diagnostics,
+    };
   }
 
-  return { build, describe };
+  return { build, buildDetailed, describe };
 }

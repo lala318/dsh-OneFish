@@ -16,8 +16,8 @@ process.env.ONEFISH_CORE_HOME = temp;
 try {
   const core = createCore({ home: temp, repoRoot: path.resolve(import.meta.dirname, '../..') });
   core.persona.update('# 测试人格\n\n说话简短。\n');
-  core.memory.add({ text: '身份：我是测试核心', tier: 'core', kind: 'fact' });
-  core.memory.add({ text: '偏好：先给结论', tier: 'active', kind: 'preference' });
+  await core.memory.add({ text: '身份：我是测试核心', tier: 'core', kind: 'fact', halfLifeDays: -1, topicCategory: 'other', sourceRefs: [{ day: '2026-12-18', kind: 'manual' }] });
+  await core.memory.add({ text: '偏好：先给结论', tier: 'active', kind: 'preference', halfLifeDays: 30, topicCategory: 'preference', topic: '回答方式', sourceRefs: [{ day: '2026-12-18', kind: 'manual' }] });
 
   core.archive.consolidateDay({
     day: '2026-11-12',
@@ -35,12 +35,12 @@ try {
 
   assert.match(text, /【OneFish 开机包】2026-11-13/);
   assert.match(text, /【工作区】onefish/);
-  assert.match(text, /【核心记忆】/);
+  assert.match(text, /【长期记忆】\n/);
   assert.match(text, /身份：我是测试核心/);
   assert.match(text, /【人格卡】/);
   assert.match(text, /说话简短/);
-  assert.match(text, /【主动记忆】/);
   assert.match(text, /偏好：先给结论/);
+  assert.doesNotMatch(text, /【核心记忆】|【主动记忆】/, '开机包只保留单块【长期记忆】');
   assert.match(text, /【昨天 2026-11-12】/);
   assert.match(text, /昨天在重构/);
   assert.match(text, /【使用方式】/);
@@ -92,18 +92,19 @@ try {
   assert.equal(core.archive.summaryStatus('2026-11-19').status, 'done');
   assert.equal(core.bootPack.describe({ day: '2026-11-30' }).summary.status, 'none');
 
-  // 留言板：有内容时在【时间】之后、【核心记忆】之前，原文照搬并保留内部换行。
+  // 留言板：有内容时在【时间】之后、【长期记忆】之前，原文照搬并保留内部换行。
   core.board.write({ text: '昨天没说完的话\n  今天打算碰的话题' });
   const withBoard = core.bootPack.build({ day: '2026-11-15' });
   const timeAt = withBoard.indexOf('【时间】');
   const boardAt = withBoard.indexOf('【留言板】');
-  const coreMemoryAt = withBoard.indexOf('【核心记忆】');
-  assert.ok(timeAt >= 0 && boardAt > timeAt && coreMemoryAt > boardAt, '【留言板】应在【时间】之后、【核心记忆】之前');
+  const coreMemoryAt = withBoard.indexOf('【长期记忆】\n');
+  assert.ok(timeAt >= 0 && boardAt > timeAt && coreMemoryAt > boardAt, '【留言板】应在【时间】之后、【长期记忆】之前');
   assert.equal(
     withBoard.slice(boardAt, coreMemoryAt),
     '【留言板】\n昨天没说完的话\n  今天打算碰的话题\n\n',
-    '留言板原文照搬（含内部换行和缩进），紧跟核心记忆',
+    '留言板原文照搬（含内部换行和缩进），紧跟长期记忆',
   );
+  assert.match(withBoard, /人格卡和【长期记忆】已经在本开机包里；【长期记忆】里的 \[kind\] 只表示类别，不是优先级；需要更多时用 mcp__onefish-core__memory_search。/);
   assert.match(withBoard, /留言板用 mcp__onefish-core__board_read \/ board_write 读写。/);
   assert.equal(boardSection(''), '', '空文本不出段');
   assert.equal(boardSection('   \n '), '', '纯空白不出段');

@@ -103,7 +103,7 @@ export function createDshMemoryOrganizer({
    * 没有 turn/end 时绝不当成功返回（即使已经有助手文本），因为那可能只是
    * 调用工具前的过渡话；超时按失败抛错。
    */
-  async function waitForTurnEnd(sessionId, deadline) {
+  async function waitForTurnEnd(sessionId, deadline, effectiveTimeoutMs) {
     let lastAssistant = '';
     while (now() < deadline) {
       let page = null;
@@ -145,6 +145,7 @@ export function createDshMemoryOrganizer({
       if (remaining <= 0) break;
       await sleep(Math.min(Math.max(1, Number(pollMs) || 1_500), remaining));
     }
+    logger(`记忆整理会话超时：${sessionId}（${effectiveTimeoutMs}ms）`);
     throw new Error(`记忆整理会话超时：${sessionId}`);
   }
 
@@ -193,7 +194,7 @@ export function createDshMemoryOrganizer({
         content: [{ type: 'text', text: promptText }],
       }, AbortSignal.timeout(timeout));
       logger(`记忆整理会话已创建：${sessionId}（${day}，preset=${preset}）`);
-      return await waitForTurnEnd(sessionId, deadline);
+      return await waitForTurnEnd(sessionId, deadline, timeout);
     } finally {
       await cleanup(sessionId);
     }

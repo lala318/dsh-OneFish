@@ -12,10 +12,17 @@
 // 物理上只有 entries.jsonl 一份源；status/audit 只记录整理与审核轨迹。
 import fs from 'node:fs';
 import path from 'node:path';
-import { decayPatch, memoryScore } from '../../domain/memory-score.js';
+import { memoryScore } from '../../domain/memory-score.js';
+import {
+  TOPIC_CATEGORIES,
+  TOPIC_ROLES,
+  normalizeSourceRefs,
+  normalizeTopic,
+  normalizeTopicNote,
+} from '../../domain/memory-rules.js';
 
 export const SPACE_TIERS = Object.freeze(['core', 'active', 'knowledge']);
-export const SPACE_STATUSES = Object.freeze(['active', 'draft', 'rejected', 'superseded']);
+export const SPACE_STATUSES = Object.freeze(['active', 'dormant', 'superseded', 'archived', 'draft', 'rejected']);
 export const SPACE_KINDS = Object.freeze([
   'fact', 'preference', 'relation', 'commitment', 'open_loop',
   'slang', 'meme', 'sticker', 'other',
@@ -83,9 +90,27 @@ export function normalizeSpaceEntry(input = {}, { id } = {}) {
   const src = input && typeof input === 'object' ? input : {};
   const tier = SPACE_TIERS.includes(src.tier) ? src.tier : 'active';
   const kind = SPACE_KINDS.includes(src.kind) ? src.kind : 'fact';
-  const status = SPACE_STATUSES.includes(src.status) ? src.status : 'active';
+  const rawStatus = String(src.status || '').trim();
+  let status = SPACE_STATUSES.includes(rawStatus) ? rawStatus : 'active';
+  // 读时兼容旧 meta.dormant → status: dormant（ADR-0011 §5；新流程不再写 meta.dormant）。
+  if (status === 'active' && src.meta?.dormant === true) status = 'dormant';
   const now = Date.now();
   const createdAt = Number(src.createdAt) || now;
+  const topic = normalizeTopic(src.topic);
+  const topicCategory = TOPIC_CATEGORIES.includes(String(src.topicCategory || '').trim())
+    ? String(src.topicCategory).trim()
+    : '';
+  const topicRole = topic
+    ? (TOPIC_ROLES.includes(src.topicRole) ? src.topicRole : 'current')
+    : '';
+  const halfLifeRaw = src.halfLifeDays;
+  const halfLifeDays = (halfLifeRaw === -1 || (Number.isInteger(halfLifeRaw) && halfLifeRaw > 0))
+    ? halfLifeRaw
+    : null;
+  const refs = normalizeSourceRefs(src.sourceRefs).refs;
+  const meta = src.meta && typeof src.meta === 'object' && !Array.isArray(src.meta) ? { ...src.meta } : {};
+  // 旧 meta.dormant 只用于读兼容；规范化后以 status 为唯一来源，不再写回双重标记。
+  if (meta.dormant !== undefined) delete meta.dormant;
   return {
     id: String(id || src.id || `mem_${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`),
     space: String(src.space || DEFAULT_SPACE).trim().slice(0, 40) || DEFAULT_SPACE,
@@ -97,6 +122,14 @@ export function normalizeSpaceEntry(input = {}, { id } = {}) {
     importance: clampInt(src.importance, tier === 'core' ? 5 : 3, 1, 5),
     sourceDays: normalizeDays(src.sourceDays),
     sourceEventIds: normalizeIds(src.sourceEventIds),
+    sourceRefs: refs,
+    occurredAt: /^\d{4}-\d{2}-\d{2}$/.test(String(src.occurredAt || '').trim()) ? String(src.occurredAt).trim() : '',
+    halfLifeDays,
+    topicCategory,
+    topic,
+    topicRole,
+    topicNote: normalizeTopicNote(src.topicNote),
+    reviewAt: /^\d{4}-\d{2}-\d{2}$/.test(String(src.reviewAt || '').trim()) ? String(src.reviewAt).trim() : '',
     supersedes: normalizeIds(src.supersedes),
     supersededBy: String(src.supersededBy || '').slice(0, 120),
     validFrom: Number(src.validFrom) || createdAt,
@@ -108,8 +141,10 @@ export function normalizeSpaceEntry(input = {}, { id } = {}) {
     updatedAt: Number(src.updatedAt) || now,
     lastUsedAt: Number(src.lastUsedAt) || 0,
     useCount: Math.max(0, Math.round(Number(src.useCount) || 0)),
+    mentionCount: Math.max(0, Math.round(Number(src.mentionCount) || 0)),
+    lastMentionedAt: Number(src.lastMentionedAt) || 0,
     deletedAt: src.deletedAt ? Number(src.deletedAt) : null,
-    meta: src.meta && typeof src.meta === 'object' && !Array.isArray(src.meta) ? src.meta : {},
+    meta,
   };
 }
 
@@ -119,6 +154,8 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
   const entriesFile = path.join(root, 'entries.jsonl');
   const stateFile = path.join(root, 'state.json');
   const auditDir = path.join(root, 'audit');
+  const changesFile = path.join(auditDir, 'changes.jsonl');
+  const reinforceFile = path.join(root, 'reinforce-keys.json');
   const importantPath = String(importantFile || path.join(memoryDir, 'important.jsonl'));
   const kbPath = String(kbFile || path.join(memoryDir, 'kb', 'entries.jsonl'));
 
@@ -154,23 +191,76 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
     fs.appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...record })}\n`, 'utf8');
   }
 
+  /**
+   * 逐条变更审计（ADR-0011 §3）：append-only，独立于旧维护/整理日志，
+   * 固定落 `<space>/audit/changes.jsonl`，跨进程可读。记录完整 before/after。
+   */
+  function auditChange(record) {
+    fs.mkdirSync(auditDir, { recursive: true });
+    fs.appendFileSync(changesFile, `${JSON.stringify({ at: Date.now(), ...record })}\n`, 'utf8');
+  }
+
+  /** 只读变更审计（ADR-0011 §9 质量度量用）：按文件顺序返回全部记录。 */
+  function readChanges() {
+    return readJsonl(changesFile);
+  }
+
+  /** reinforce 幂等键持久化：跨进程共享同一份文件，同一目标 + 同一来源最多 +1。 */
+  function readReinforceKeys() {
+    const data = readJson(reinforceFile, { version: 1, keys: {} });
+    return data && typeof data === 'object' && data.keys && typeof data.keys === 'object' ? data.keys : {};
+  }
+
+  function markReinforceKeys(keys, info = {}) {
+    const wanted = Array.isArray(keys) ? keys.filter(Boolean) : [];
+    if (!wanted.length) return {};
+    const current = readReinforceKeys();
+    const at = Number(info.at) || Date.now();
+    for (const key of wanted) current[String(key)] = { at, ...info };
+    writeJson(reinforceFile, { version: 1, keys: current });
+    return current;
+  }
+
   function get(id) {
     return readEntries().find((r) => r.id === id) || null;
   }
 
-  function list({ tier = '', kind = '', space = '', status = 'active', includeDeleted = false, q = '', limit = 0 } = {}) {
+  function list({
+    tier = '', kind = '', space = '', status = 'active', includeDeleted = false,
+    q = '', limit = 0, topic = '', topicCategory = '', ids = [],
+  } = {}) {
     const query = String(q || '').trim().toLowerCase();
     let rows = readEntries().filter((r) => includeDeleted || !r.deletedAt);
     if (tier) rows = rows.filter((r) => r.tier === tier);
     if (kind) rows = rows.filter((r) => r.kind === kind);
     if (space) rows = rows.filter((r) => r.space === space);
-    if (status) rows = rows.filter((r) => r.status === status);
+    const statusFilter = status === '' || status === 'all' || status === '*'
+      ? []
+      : (Array.isArray(status) ? status : [status]);
+    if (statusFilter.length) rows = rows.filter((r) => statusFilter.includes(r.status));
+    if (topic) {
+      const wanted = normalizeTopic(topic);
+      rows = rows.filter((r) => normalizeTopic(r.topic) === wanted);
+    }
+    if (topicCategory) {
+      const wanted = String(topicCategory).trim();
+      rows = rows.filter((r) => String(r.topicCategory || '') === wanted);
+    }
+    const idList = typeof ids === 'string'
+      ? ids.split(',').map((id) => id.trim()).filter(Boolean)
+      : asArray(ids).map((id) => String(id ?? '').trim()).filter(Boolean);
+    if (idList.length) {
+      const wanted = new Set(idList);
+      rows = rows.filter((r) => wanted.has(r.id));
+    }
     if (query) {
       rows = rows.filter((r) => `${r.text} ${r.tags.join(' ')} ${r.kind} ${r.space}`.toLowerCase().includes(query));
     }
     rows.sort((a, b) => {
       const tierRank = { core: 0, active: 1, knowledge: 2 };
+      const statusRank = { active: 0, dormant: 1, superseded: 2, archived: 3 };
       return (tierRank[a.tier] - tierRank[b.tier])
+        || ((statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9))
         || (b.importance - a.importance)
         || (b.updatedAt - a.updatedAt);
     });
@@ -192,12 +282,13 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
     const rows = readEntries();
     const idx = rows.findIndex((r) => r.id === id);
     if (idx < 0) return null;
+    // lastConfirmedAt 只由服务层在正文改写 / 复审确认 / reinforce 时显式刷新；
+    // 元数据改动、状态变化、检索命中不刷新它。
     const next = normalizeSpaceEntry({
       ...rows[idx],
       ...patch,
       id,
-      updatedAt: Date.now(),
-      lastConfirmedAt: patch.lastConfirmedAt || Date.now(),
+      updatedAt: patch.updatedAt || Date.now(),
     }, { id });
     rows[idx] = next;
     writeEntries(rows);
@@ -380,10 +471,12 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
       core: live.filter((r) => r.tier === 'core' && r.status === 'active').length,
       active: live.filter((r) => r.tier === 'active' && r.status === 'active').length,
       knowledge: live.filter((r) => r.tier === 'knowledge' && r.status === 'active').length,
+      dormant: live.filter((r) => r.status === 'dormant').length,
       superseded: live.filter((r) => r.status === 'superseded').length,
+      archived: live.filter((r) => r.status === 'archived').length,
       draft: live.filter((r) => r.status === 'draft').length,
+      rejected: live.filter((r) => r.status === 'rejected').length,
       legacyImportant: live.filter((r) => r.meta?.legacyImportant).length,
-      dormant: live.filter((r) => r.meta?.dormant === true).length,
       deleted: rows.filter((r) => r.deletedAt).length,
       spaces: [...new Set(live.map((r) => r.space))],
       lastConsolidatedDay: readState().lastConsolidatedDay || '',
@@ -475,24 +568,22 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
     return { ok: true, imported, skipped, total: legacy.length };
   }
 
-  /** 离线衰减：只更新评分元数据，不删原文。 */
+  /**
+   * 夜间衰减维护（ADR-0011 §1）：不再写回 retention / stabilityDays / dormant，
+   * 半衰期到期不自动改状态；retention 读取时按 halfLifeDays / lastConfirmedAt 计算。
+   * 这里只记录维护运行时间作诊断，不让旧 meta.dormant 机制继续生效。
+   */
   function applyDecay({ now = Date.now() } = {}) {
     const rows = readEntries();
-    let changed = 0;
-    let dormant = 0;
-    for (const row of rows) {
-      if (row.deletedAt || row.tier === 'core') continue;
-      const patch = decayPatch(row, { now });
-      row.meta = { ...(row.meta || {}), ...patch };
-      if (patch.dormant) dormant += 1;
-      changed += 1;
-    }
-    if (changed) writeEntries(rows);
+    const live = rows.filter((row) => !row.deletedAt).length;
     writeState({ lastDecayAt: now });
-    return { changed, dormant };
+    return { checked: live, changed: 0, dormant: 0 };
   }
 
-  /** 夜间去重：相同正文只保留最强的一条，其余软删。 */
+  /**
+   * 旧夜间精确去重保留为显式工具，但不再由 maintain 自动调用：
+   * ADR-0011 §3 要求合并/软删走服务层门禁与审计，不再仅凭正文相同自动软删。
+   */
   function dedupe({ now = Date.now() } = {}) {
     const rows = readEntries();
     const groups = new Map();
@@ -523,8 +614,9 @@ export function createMemorySpace({ memoryDir, spaceDir, importantFile, kbFile, 
   }
 
   return {
-    root, entriesFile, stateFile, auditDir, importantPath, kbPath,
-    readEntries, readState, writeState, audit,
+    root, entriesFile, stateFile, auditDir, changesFile, reinforceFile, importantPath, kbPath,
+    readEntries, readState, writeState, audit, auditChange, readChanges,
+    readReinforceKeys, markReinforceKeys,
     get, list, add, update, softDelete, restore, hardDelete, markUsed,
     coreBlock, activeBlock, knowledgeEntries, searchUnits, stats,
     applyDecay, dedupe,

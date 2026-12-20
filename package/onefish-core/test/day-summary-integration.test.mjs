@@ -70,12 +70,17 @@ try {
     cwd: temp,
     logger: () => {},
   });
+  const completeCalls = [];
+  const memoryComplete = async (prompt, options) => {
+    completeCalls.push({ prompt: String(prompt), options });
+    return completion.complete(prompt, options);
+  };
 
   const core = createCore({
     home: temp,
     repoRoot: path.resolve(import.meta.dirname, '../..'),
     sessionAdapter: adapter,
-    memoryComplete: completion.complete,
+    memoryComplete,
     now: () => now,
     config: { autoConsolidate: false, consolidateOnBootstrap: false, rolloverHour: 4, workspacePath: temp, workspaceTitle: 'onefish' },
   });
@@ -96,6 +101,19 @@ try {
   assert.equal(summary?.text, '- 今天定下了召回方案');
   assert.equal(core.archive.summaryStatus('2026-12-01').status, 'done');
   assert.equal(fs.existsSync(path.join(temp, 'archive', 'digests', '2026-12-01.summary.error.md')), false);
+
+  // 只有日摘要调用携带配置里的 600s 超时；分类等其它日终调用不传，保持适配器默认 180s。
+  const classifyCall = completeCalls.find((item) => item.prompt.includes('【待分类消息】'));
+  const summaryCall = completeCalls.find((item) => item.prompt.includes('【日常素材】'));
+  assert.ok(classifyCall, '应有分类调用');
+  assert.equal(classifyCall.options, undefined, '分类不跟随日摘要超时配置');
+  assert.deepEqual(summaryCall.options, { timeoutMs: 600_000 }, '日摘要使用 memory.consolidation.completionTimeoutMs');
+
+  // 核心的日终关键路径日志已接到 plugin.log（不再只走 console.log）。
+  const pluginLog = fs.readFileSync(path.join(temp, 'logs', 'plugin.log'), 'utf8');
+  assert.match(pluginLog, /对话分域：2026-12-01/);
+  assert.match(pluginLog, /日摘要压缩：2026-12-01/);
+  assert.match(pluginLog, /日终整理完成：2026-12-01/);
 
   // 档案有 revision 时，readDay 要读最新那份，而不是永远读 base
   core.archive.consolidateDay({

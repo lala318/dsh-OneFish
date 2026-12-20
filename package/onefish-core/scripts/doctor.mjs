@@ -82,6 +82,20 @@ if (!core) {
     `共 ${memoryHealth.total || 0} 条（core ${memoryHealth.core || 0} / active ${memoryHealth.active || 0} / knowledge ${memoryHealth.knowledge || 0}）`,
     memoryHealth.total > 0 ? '' : '先记几条，召回才有东西可挑');
 
+  // 质量度量（ADR-0011 §9）：只读、只告警，不自动清理/合并/改状态。
+  try {
+    const quality = await core.memoryQuality.compute();
+    const warnings = Array.isArray(quality?.warnings) ? quality.warnings : [];
+    check('memory-quality', '记忆质量度量', warnings.length ? 'warn' : 'pass',
+      core.memoryQuality.summary(quality),
+      warnings.length
+        ? `仅告警，不自动清理：${warnings.map((item) => item.message).join('；')}（阈值见 config.memory.quality）`
+        : '只读指标；阈值默认宽松，可在 config.json 的 memory.quality 调整');
+  } catch (error) {
+    check('memory-quality', '记忆质量度量', 'warn', `无法计算：${String(error?.message ?? error)}`,
+      '只读度量失败不阻塞；检查 memory/audit 文件');
+  }
+
   let embedding = null;
   try {
     embedding = typeof core.embedding.probe === 'function'

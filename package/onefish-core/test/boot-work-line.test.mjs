@@ -49,9 +49,13 @@ try {
     config: { autoConsolidate: false, consolidateOnBootstrap: false, rolloverHour: 4 },
   });
 
-  // 普通主动记忆 + 一条 worklog 系统条目（模拟日终写入的结果）。
-  core.memory.add({ text: '偏好：先给结论再补理由', tier: 'active', kind: 'preference', importance: 4 });
-  core.memory.add({
+  // 普通主动记忆 + 一条 worklog 系统条目（模拟日终写入的结果；系统条目走可信写入）。
+  await core.memory.add({
+    text: '偏好：先给结论再补理由', tier: 'active', kind: 'preference', importance: 4,
+    halfLifeDays: 30, topicCategory: 'preference', topic: '回答方式',
+    sourceRefs: [{ day: '2026-12-05', kind: 'manual' }],
+  });
+  await core.memory.add({
     id: 'worklog:2026-12-05',
     text: WORKLOG_TEXT,
     tier: 'active',
@@ -59,9 +63,10 @@ try {
     importance: 3,
     tags: ['work', 'worklog'],
     sourceDays: ['2026-12-05'],
+    sourceRefs: [{ day: '2026-12-05', kind: 'worklog' }],
     meta: { worklog: true, day: '2026-12-05', source: 'work-log' },
     by: 'agent',
-  });
+  }, { system: true, actor: 'system' });
 
   // 近期档案：造 12-01 一天，让【近期档案】段出现（也证明日期范围可重叠）。
   core.archive.consolidateDay({
@@ -154,13 +159,13 @@ try {
   assert.doesNotMatch(text, /WORKSUM_XYZ/, '开机包不读工作摘要全文');
   assert.equal(lines.filter((line) => line === '【近期工作】').length, 1, '恰好一段');
 
-  // 【主动记忆】跳过 worklog 条目，普通条目照常。
-  assert.match(text, /【主动记忆】/);
+  // 【长期记忆】跳过 worklog 条目，普通条目照常。
+  assert.match(text, /【长期记忆】\n/);
   assert.match(text, /偏好：先给结论再补理由/);
   assert.doesNotMatch(text, /补了开机包近期工作段/);
-  const activeBlock = core.memory.blocks().active;
-  assert.match(activeBlock, /偏好：先给结论再补理由/);
-  assert.doesNotMatch(activeBlock, /补了开机包近期工作段/);
+  const memoryBlock = core.memory.blocks().memory;
+  assert.match(memoryBlock, /偏好：先给结论再补理由/);
+  assert.doesNotMatch(memoryBlock, /补了开机包近期工作段/);
 
   // 只跳过渲染，不改读取 / 检索：list、search、每轮召回候选都还有它。
   const entry = core.memory.list({ tier: 'active', limit: 100 }).find((row) => row.id === 'worklog:2026-12-05');

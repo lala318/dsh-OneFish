@@ -4,7 +4,7 @@
  * preset YAML 里只挂 persona + mcp-onefish-memory；但 DSH 的 dsh-mcp-resources 会
  * 给挂 MCP 的 preset 自动注入通用资源工具（list_mcp_resources 等）。本模块在
  * agent/created 和 tools/change 时按白名单算差集，用 agent.ctx.tools.restrict
- * 只摘「白名单外」的工具，保证 onefish-memory 运行时只剩 8 个记忆工具。
+ * 只摘「白名单外」的工具，保证 onefish-memory 运行时只剩 5 个记忆工具。
  *
  * 只处理 onefish-memory；onefish-core / onefish-work 原样不动。和 work-sessions.js
  * 的 onefish-work MCP 隔离互不替代，各自有重入 guard 与回滚。
@@ -18,10 +18,7 @@ const MEMORY_TOOL_NAMES = Object.freeze([
   'memory_day_read',
   'memory_search',
   'memory_list',
-  'memory_add',
-  'memory_update',
-  'memory_supersede',
-  'memory_delete',
+  'memory_apply_ops',
 ]);
 
 /** 允许留在 onefish-memory 会话里的完整工具名（带 DSH 的 MCP 前缀）。 */

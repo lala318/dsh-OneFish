@@ -38,6 +38,14 @@ export function createMemoryDayService({ store, logger = () => {} } = {}) {
     return { day: key, ...paginateDailyInput(rows, { offset, limit }) };
   }
 
+  /** 读当天全部日常原文（清单生成用，过滤规则与 memory_day_read 一致）。 */
+  function all(day = '') {
+    const key = asDay(day);
+    const raw = store.readInput(key);
+    if (raw === null) return [];
+    return buildDailyInput(raw);
+  }
+
   function writeSummary(day, text = '') {
     const key = asDay(day);
     const body = String(text ?? '').trim();
@@ -53,6 +61,7 @@ export function createMemoryDayService({ store, logger = () => {} } = {}) {
   return {
     prepareInput,
     read,
+    all,
     writeSummary,
     readSummary,
     inputPath: (day = '') => store.inputPath(asDay(day)),

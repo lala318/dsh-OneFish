@@ -101,6 +101,9 @@ export function buildWorklogMemory({ day = '', text = '', conclusions = null } =
     importance: 3,
     tags: [...WORKLOG_MEMORY_TAGS],
     sourceDays: [logicalDay],
+    // ADR-0011 §3：系统条目同样记录来源（非对话来源 kind=worklog），
+    // halfLifeDays 由 memory 服务按系统配置固定值补，不由模型判定。
+    sourceRefs: [{ day: logicalDay, kind: 'worklog' }],
     meta: { worklog: true, day: logicalDay, source: 'work-log' },
     by: 'agent',
     text: body,
