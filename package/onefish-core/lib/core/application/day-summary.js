@@ -7,7 +7,8 @@
  *   - 两份素材在 prompt 里按【日常素材】【工作素材】分开标注，日常段不读工作素材，
  *     工作段不读日常素材；
  *   - 日常集合、工作集合各自按 chunkChars 切块、各自合并（最多 4 轮）；
- *   - 有素材的域标题必须出现且只出现一次；空域标题可省略。解析校验通过后才交给调用方落盘。
+ *   - 有素材的域至少出现一次标题；重复的同域段按出现顺序合并，空域标题可省略。
+ *     解析校验通过后才交给调用方落盘。
  *
  * 日常段落 archive/digests/<day>.summary.md，工作段落 work/log/<day>.summary.md；
  * 本模块只生成文本，不碰文件。口径见 ADR-0010 §3.1–§3.6。
@@ -152,10 +153,11 @@ function stripFence(text) {
 }
 
 /**
- * 解析两段输出。必填标题缺失、任何标题重复、两标题顺序不对、标题前有多余内容一律抛错。
+ * 解析两段输出。必填标题缺失、两域首个标题顺序不对、首个标题前有多余内容一律抛错。
+ * 同一域标题重复时不是错误：按出现顺序把各段正文合并，段间用换行连接。
  *
  * 默认要求两段标题都出现，保持旧调用兼容；本次调用没有素材的一域可把对应
- * require* 设为 false，该标题即可省略（出现一次也照常解析）。
+ * require* 设为 false，该标题即可省略（出现一次或多次都照常解析）。
  *
  * @param {string} text
  * @param {{requireDaily?: boolean, requireWork?: boolean}} [options]
@@ -165,50 +167,52 @@ export function parseSplitSummary(text, { requireDaily = true, requireWork = tru
   const raw = stripFence(text);
   if (!raw) throw new Error('日摘要：模型返回为空');
 
-  const dailyHits = raw.split(DAILY_HEADING).length - 1;
-  const workHits = raw.split(WORK_HEADING).length - 1;
+  const positions = [];
+  const headings = [
+    { kind: 'daily', heading: DAILY_HEADING },
+    { kind: 'work', heading: WORK_HEADING },
+  ];
+  for (const { kind, heading } of headings) {
+    let from = 0;
+    for (;;) {
+      const index = raw.indexOf(heading, from);
+      if (index < 0) break;
+      positions.push({ kind, heading, index });
+      from = index + heading.length;
+    }
+  }
+  positions.sort((a, b) => a.index - b.index);
+
+  const dailyHits = positions.filter((item) => item.kind === 'daily').length;
+  const workHits = positions.filter((item) => item.kind === 'work').length;
   const missing = [];
   if (requireDaily && dailyHits === 0) missing.push(DAILY_HEADING);
   if (requireWork && workHits === 0) missing.push(WORK_HEADING);
   if (missing.length) {
     throw new Error(`日摘要：缺少段标题（缺${missing.join('、')}；日常 ${dailyHits} / 工作 ${workHits}）`);
   }
-  if (dailyHits > 1 || workHits > 1) {
-    throw new Error(`日摘要：段标题重复（日常 ${dailyHits} / 工作 ${workHits}）`);
-  }
 
-  const dailyIndex = raw.indexOf(DAILY_HEADING);
-  const workIndex = raw.indexOf(WORK_HEADING);
-  if (dailyHits && workHits && dailyIndex > workIndex) {
+  const firstDaily = positions.find((item) => item.kind === 'daily');
+  const firstWork = positions.find((item) => item.kind === 'work');
+  if (firstDaily && firstWork && firstDaily.index > firstWork.index) {
     throw new Error('日摘要：段标题顺序不对（应先日常后工作）');
   }
-  const firstIndex = Math.min(
-    ...[dailyIndex, workIndex].filter((index) => index >= 0),
-  );
+  const firstIndex = positions[0]?.index;
   if (Number.isFinite(firstIndex) && raw.slice(0, firstIndex).trim()) {
     throw new Error('日摘要：段标题前有多余内容');
   }
 
-  if (dailyHits && workHits) {
-    return {
-      dailyText: raw.slice(dailyIndex + DAILY_HEADING.length, workIndex).trim(),
-      workText: raw.slice(workIndex + WORK_HEADING.length).trim(),
-    };
+  const sections = { daily: [], work: [] };
+  for (let i = 0; i < positions.length; i += 1) {
+    const position = positions[i];
+    const end = positions[i + 1]?.index ?? raw.length;
+    const body = raw.slice(position.index + position.heading.length, end).trim();
+    if (body) sections[position.kind].push(body);
   }
-  if (dailyHits) {
-    return {
-      dailyText: raw.slice(dailyIndex + DAILY_HEADING.length).trim(),
-      workText: '',
-    };
-  }
-  if (workHits) {
-    return {
-      dailyText: '',
-      workText: raw.slice(workIndex + WORK_HEADING.length).trim(),
-    };
-  }
-  // 只有两个标题都设为可选时才可能走到这里；没有输出段内容。
-  return { dailyText: '', workText: '' };
+  return {
+    dailyText: sections.daily.join('\n'),
+    workText: sections.work.join('\n'),
+  };
 }
 
 function clipText(text, max) {

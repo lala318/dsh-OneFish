@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 双段摘要（ADR-0010 §3.1–§3.6）单元测试：
- *   - 必填段标题严格解析：有素材缺标题 / 重复 / 顺序 / 标题前多余内容都失败；
+ *   - 必填段标题严格解析：有素材缺标题 / 顺序 / 标题前多余内容都失败；同域重复标题按序合并；
  *   - 空域标题可省略（daily-only / work-only 及分块路径）；
  *   - 日常素材与工作素材在 prompt 里分域标注，普通一天只调一次模型；
  *   - 两域各自切块、各自合并，任何一次调用都不混入另一域原文；
@@ -46,8 +46,7 @@ function sectionOf(prompt, heading, nextHeading) {
   const badCases = [
     ['缺工作段', `${DAILY_HEADING}\n- 只有日常`, /缺少段标题/],
     ['缺日常段', `${WORK_HEADING}\n- 只有工作`, /缺少段标题/],
-    ['日常标题重复', `${DAILY_HEADING}\n- a\n${DAILY_HEADING}\n- b\n${WORK_HEADING}\n- c`, /段标题重复/],
-    ['工作标题重复', `${DAILY_HEADING}\n- a\n${WORK_HEADING}\n- b\n${WORK_HEADING}\n- c`, /段标题重复/],
+    ['没有标题', '- 没有任何段标题', /缺少段标题/],
     ['顺序反了', `${WORK_HEADING}\n- a\n${DAILY_HEADING}\n- b`, /顺序不对/],
     ['标题前有解释', `好的，结果如下：\n${DAILY_HEADING}\n- a\n${WORK_HEADING}\n- b`, /标题前有多余内容/],
     ['空输出', '   ', /模型返回为空/],
@@ -81,6 +80,54 @@ function sectionOf(prompt, heading, nextHeading) {
     () => parseSplitSummary(`${DAILY_HEADING}\n- 只有日常`, { requireDaily: true, requireWork: true }),
     /缺【工作内容摘要】/,
     '显式启用双标题时仍缺工作标题',
+  );
+}
+
+// 2c) 同域标题重复：按出现顺序合并正文（12-21 实际坏例：日常 1 / 工作 2）
+{
+  const parsed = parseSplitSummary([
+    DAILY_HEADING,
+    '- 日常只有一段',
+    '',
+    WORK_HEADING,
+    '- 工作第一段',
+    '',
+    WORK_HEADING,
+    '- 工作第二段',
+  ].join('\n'));
+  assert.equal(parsed.dailyText, '- 日常只有一段');
+  assert.equal(parsed.workText, '- 工作第一段\n- 工作第二段');
+
+  const dailyTwice = parseSplitSummary([
+    DAILY_HEADING,
+    '- 日常第一段',
+    DAILY_HEADING,
+    '- 日常第二段',
+    WORK_HEADING,
+    '- 工作只有一段',
+  ].join('\n'));
+  assert.equal(dailyTwice.dailyText, '- 日常第一段\n- 日常第二段');
+  assert.equal(dailyTwice.workText, '- 工作只有一段');
+
+  assert.deepEqual(
+    parseSplitSummary([
+      WORK_HEADING,
+      '- 工作一',
+      WORK_HEADING,
+      '- 工作二',
+    ].join('\n'), { requireDaily: false, requireWork: true }),
+    { dailyText: '', workText: '- 工作一\n- 工作二' },
+  );
+
+  assert.throws(
+    () => parseSplitSummary(`${WORK_HEADING}\n- 工作一\n${WORK_HEADING}\n- 工作二`),
+    /缺【日常对话摘要】/,
+    '重复的工作标题不能代替必填的日常标题',
+  );
+  assert.throws(
+    () => parseSplitSummary(`${DAILY_HEADING}\n- 日常一\n${DAILY_HEADING}\n- 日常二`),
+    /缺【工作内容摘要】/,
+    '重复的日常标题不能代替必填的工作标题',
   );
 }
 
@@ -119,6 +166,29 @@ function sectionOf(prompt, heading, nextHeading) {
   assert.match(sectionOf(prompts[0], '【工作素材】'), /真机验证/);
   assert.equal(result.dailyText, '- 主人最近睡眠不好');
   assert.match(result.workText, /OneFish/);
+}
+
+// 3b) 12-21 回归：模型重复工作标题时，单次调用也能合并两段
+{
+  const summarizer = createDaySummarizer({
+    complete: async () => [
+      DAILY_HEADING,
+      '- 日常只有一段',
+      '',
+      WORK_HEADING,
+      '- 工作第一段',
+      '',
+      WORK_HEADING,
+      '- 工作第二段',
+    ].join('\n'),
+  });
+  const result = await summarizer.summarizeSplit({
+    day: '2026-12-21',
+    dailyMessages: [{ role: 'user', text: '今天的日常。' }],
+    workMessages: [{ role: 'user', text: '今天的工作。' }],
+  });
+  assert.equal(result.dailyText, '- 日常只有一段');
+  assert.equal(result.workText, '- 工作第一段\n- 工作第二段');
 }
 
 // 4) 没有工作素材：工作段留空，不报错
@@ -245,6 +315,19 @@ function sectionOf(prompt, heading, nextHeading) {
     }),
     /缺【工作内容摘要】/,
   );
+
+  const repeatedWorkMissingDaily = createDaySummarizer({
+    complete: async () => `${WORK_HEADING}\n- 工作一\n${WORK_HEADING}\n- 工作二`,
+  });
+  await assert.rejects(
+    () => repeatedWorkMissingDaily.summarizeSplit({
+      day: '2026-12-06',
+      dailyMessages: [{ role: 'user', text: '今天的日常。' }],
+      workMessages: [{ role: 'user', text: 'OneFish 的工作。' }],
+    }),
+    /缺【日常对话摘要】/,
+    '重复工作标题不能代替缺失的日常标题',
+  );
 }
 
 // 7) 分块：两域各自切块、各自合并，不在混合原文上切
@@ -355,6 +438,46 @@ function sectionOf(prompt, heading, nextHeading) {
     }),
     /缺【日常对话摘要】/,
   );
+}
+
+// 7c) 分块/合并路径：同域标题重复不报错，分段内容都保留
+{
+  const dailyPrompts = [];
+  const dailyOnly = createDaySummarizer({
+    chunkChars: 80,
+    maxChars: 500,
+    complete: async (prompt) => {
+      dailyPrompts.push(prompt);
+      return `${DAILY_HEADING}\n- 日常一：柑橘\n${DAILY_HEADING}\n- 日常二：柑橘`;
+    },
+  });
+  const dailyMessages = Array.from({ length: 5 }, (_, index) => ({
+    role: 'user',
+    text: `日常分块重复标题 第 ${index + 1} 条，内容够长才能切块。`,
+  }));
+  const dailyResult = await dailyOnly.summarizeSplit({ day: '2026-12-06', dailyMessages });
+  assert.ok(dailyPrompts.length > 1, `日常应分块/合并，实际调用 ${dailyPrompts.length} 次`);
+  assert.match(dailyResult.dailyText, /日常一：柑橘[\s\S]*日常二：柑橘/);
+  assert.equal(dailyResult.workText, '');
+
+  const workPrompts = [];
+  const workOnly = createDaySummarizer({
+    chunkChars: 80,
+    maxChars: 500,
+    workMaxChars: 500,
+    complete: async (prompt) => {
+      workPrompts.push(prompt);
+      return `${WORK_HEADING}\n- 工作一：OneFish\n${WORK_HEADING}\n- 工作二：abc123`;
+    },
+  });
+  const workMessages = Array.from({ length: 5 }, (_, index) => ({
+    role: 'user',
+    text: `工作分块重复标题 第 ${index + 1} 条，内容够长才能切块。`,
+  }));
+  const workResult = await workOnly.summarizeSplit({ day: '2026-12-06', workMessages });
+  assert.ok(workPrompts.length > 1, `工作应分块/合并，实际调用 ${workPrompts.length} 次`);
+  assert.equal(workResult.dailyText, DAILY_PLACEHOLDER);
+  assert.match(workResult.workText, /工作一：OneFish[\s\S]*工作二：abc123/);
 }
 
 // 8) prompt 协议本身：两段标题各出现一次，素材分域
