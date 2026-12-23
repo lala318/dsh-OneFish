@@ -129,6 +129,7 @@ const agentPresets = {
 const registered = [];
 const ctx = {
   tools: {
+    definitions: () => [],
     register(definition, options) {
       registered.push({ definition, options });
       return () => {};
@@ -179,6 +180,7 @@ const service = createWorkSessionTools({
   logger: (line) => logs.push(String(line)),
 });
 const definitions = new Map(service.definitions.map((definition) => [definition.name, definition]));
+const allWorkToolNames = service.definitions.map((definition) => definition.name);
 const exec = (owner, callId, preset = 'onefish-core') => ({ agent: { session: { id: owner, preset } }, callId, signal: undefined });
 
 function readState() {
@@ -186,13 +188,19 @@ function readState() {
 }
 
 /** 假 agent：session.preset 模拟投影，session.header.agentPreset 模拟 header 兜底。 */
-function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = preset, onRestrict = null } = {}) {
+function makeAgent(id, preset, names, {
+  throwOnRestrict = false,
+  headerPreset = preset,
+  onRestrict = null,
+  toolsApi = 'definitions',
+} = {}) {
   const calls = [];
+  const readScopes = [];
   const shouldThrow = () => (typeof throwOnRestrict === 'function' ? throwOnRestrict() : throwOnRestrict);
   const tools = {
     calls,
     names,
-    definitions: () => names.map((name) => ({ name })),
+    readScopes,
     restrict(filter) {
       calls.push(filter);
       onRestrict?.(filter);
@@ -200,6 +208,17 @@ function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = 
       return () => {};
     },
   };
+  if (toolsApi === 'definitions') {
+    tools.definitions = (scope) => {
+      readScopes.push(scope);
+      return names.map((name) => ({ name }));
+    };
+  } else if (toolsApi === 'getAll') {
+    tools.getAll = (scope) => {
+      readScopes.push(scope);
+      return names.map((name) => ({ name }));
+    };
+  }
   const header = headerPreset === undefined ? {} : { agentPreset: headerPreset };
   return {
     agent: { id, session: { ...(preset ? { preset } : {}), header }, ctx: { tools } },
@@ -208,12 +227,23 @@ function makeAgent(id, preset, names, { throwOnRestrict = false, headerPreset = 
 }
 
 /** 独立 harness：自己的 ctx / 监听表 / 存活 agent 列表，用来单测隔离的时序，不干扰主流程。 */
-function createIsolationHarness({ live = [] } = {}) {
+function createIsolationHarness({ live = [], toolsApi = 'definitions', workflowEnabled = true } = {}) {
   const handlers = new Map();
   const liveAgents = [...live];
   const harnessLogs = [];
+  const registered = [];
+  const harnessCore = workflowEnabled
+    ? core
+    : { ...core, config: { ...core.config, work: { ...core.config.work, enabled: false } } };
+  const harnessTools = {
+    register(...args) {
+      registered.push(args);
+      return () => {};
+    },
+  };
+  if (toolsApi === 'definitions') harnessTools.definitions = () => [];
   const harnessCtx = {
-    tools: { register: () => () => {} },
+    tools: harnessTools,
     on(event, handler) {
       handlers.set(event, handler);
       return () => { if (handlers.get(event) === handler) handlers.delete(event); };
@@ -225,7 +255,7 @@ function createIsolationHarness({ live = [] } = {}) {
     },
   };
   const svc = createWorkSessionTools({
-    core,
+    core: harnessCore,
     ctx: harnessCtx,
     sessionController,
     workspaceRegistry,
@@ -236,6 +266,8 @@ function createIsolationHarness({ live = [] } = {}) {
     handlers,
     liveAgents,
     logs: harnessLogs,
+    registered,
+    svc,
     register: () => svc.register(),
     agentCreated: (agent) => handlers.get('agent/created')({ agent }),
     toolsChange: () => handlers.get('tools/change')(),
@@ -293,6 +325,7 @@ try {
       // 独立监听表：不能覆盖主 service 的 agent/created 处理器
       on() { return () => {}; },
       tools: {
+        definitions: () => [],
         register(definition, options) {
           offRegistered.push({ definition, options });
           return () => {};
@@ -730,6 +763,190 @@ try {
     assert.deepEqual([...h.handlers.keys()].sort(), ['agent/created', 'tools/change'], '两个监听都要注册');
     dispose();
     assert.equal(h.handlers.size, 0, 'disposer 应解掉 agent/created 与 tools/change');
+  }
+
+  // ── DSH 0.3：无 definitions，只能单参 register + Agent scope restrict ─────────
+  // 8 个工作工具在 0.3 是根作用域注册，agent 继承后用 restrict deny 收紧可见性。
+  {
+    const h = createIsolationHarness({ live: [], toolsApi: 'getAll' });
+    const dispose = h.register();
+    assert.equal(h.registered.length, 8, '0.3 仍应注册 8 个工具');
+    for (const args of h.registered) {
+      assert.equal(args.length, 1, '0.3 register 只能是单参，不能传 when');
+      assert.equal(typeof args[0]?.name, 'string');
+    }
+    assert.deepEqual(
+      h.registered.map((args) => args[0].name).sort(),
+      [...allWorkToolNames].sort(),
+      '0.3 注册的仍是 8 个工作/会话工具',
+    );
+    dispose();
+  }
+
+  // 0.3 初次回填：core 不摘；work 摘 8 个工作工具 + MCP 兜底；memory/standard 摘 8 个。
+  {
+    const coreAgentModern = makeAgent('modern-core-1', 'onefish-core', [...toolNames], { toolsApi: 'getAll' });
+    const workAgentModern = makeAgent('modern-work-1', 'onefish-work', [...toolNames], { toolsApi: 'getAll' });
+    const memoryAgentModern = makeAgent('modern-memory-1', 'onefish-memory', [...toolNames], { toolsApi: 'getAll' });
+    const standardAgentModern = makeAgent('modern-standard-1', 'standard', [...toolNames], { toolsApi: 'getAll' });
+    const h = createIsolationHarness({
+      live: [coreAgentModern.agent, workAgentModern.agent, memoryAgentModern.agent, standardAgentModern.agent],
+      toolsApi: 'getAll',
+    });
+    const dispose = h.register();
+
+    assert.equal(coreAgentModern.tools.calls.length, 0, '0.3 core（workflow 开启）不应被摘任何工具');
+    assert.equal(workAgentModern.tools.calls.length, 1);
+    assert.deepEqual(
+      workAgentModern.tools.calls[0].deny.slice().sort(),
+      [...allWorkToolNames, ...expectedDeny].sort(),
+      'worker 应同时被摘 8 个工作工具和 6 个 MCP 兜底工具',
+    );
+    assert.deepEqual(
+      memoryAgentModern.tools.calls[0].deny.slice().sort(),
+      [...allWorkToolNames].sort(),
+      'memory 应被摘 8 个工作工具（MCP 白名单由 memory-tool-guard 处理）',
+    );
+    assert.deepEqual(
+      standardAgentModern.tools.calls[0].deny.slice().sort(),
+      [...allWorkToolNames].sort(),
+      'standard 等非主会话应被摘 8 个工作工具',
+    );
+    for (const item of [coreAgentModern, workAgentModern, memoryAgentModern, standardAgentModern]) {
+      assert.equal(item.tools.readScopes.length, 1, '0.3 每个存活 agent 应读一次 getAll(agent)');
+      assert.equal(item.tools.readScopes[0], item.agent, 'getAll 必须传发起调用的 agent（ScopeKey）');
+    }
+    dispose();
+  }
+
+  // 0.3 workflow 关闭：onefish-core 仍保留 work_log（只 deny 其余 7 个），worker 仍 deny 全部 8。
+  {
+    const h = createIsolationHarness({ live: [], toolsApi: 'getAll', workflowEnabled: false });
+    const dispose = h.register();
+    const main = makeAgent('modern-core-off', 'onefish-core', ['read'], { toolsApi: 'getAll' });
+    h.liveAgents.push(main.agent);
+    h.agentCreated(main.agent);
+    assert.equal(main.tools.calls.length, 1);
+    assert.deepEqual(
+      main.tools.calls[0].deny.slice().sort(),
+      allWorkToolNames.filter((name) => name !== 'work_log').sort(),
+      'workflow 关闭时主会话只保留 work_log',
+    );
+    const worker = makeAgent('modern-work-off', 'onefish-work', ['read'], { toolsApi: 'getAll' });
+    h.liveAgents.push(worker.agent);
+    h.agentCreated(worker.agent);
+    assert.deepEqual(worker.tools.calls[0].deny.slice().sort(), [...allWorkToolNames].sort());
+    dispose();
+  }
+
+  // 0.3 agent/created + tools/change 增量：work 类工具第一次 deny，MCP 后来再补摘。
+  {
+    const h = createIsolationHarness({ live: [], toolsApi: 'getAll' });
+    const dispose = h.register();
+    const work = makeAgent('modern-change-work', 'onefish-work', ['read'], { toolsApi: 'getAll' });
+    h.liveAgents.push(work.agent);
+    h.agentCreated(work.agent);
+    assert.equal(work.tools.calls.length, 1);
+    assert.deepEqual(work.tools.calls[0].deny.slice().sort(), [...allWorkToolNames].sort());
+    work.tools.names.push('mcp__onefish-bili__bili_status');
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 2);
+    assert.deepEqual(work.tools.calls[1].deny, ['mcp__onefish-bili__bili_status'], '第二次只摘新增 MCP');
+
+    const main = makeAgent('modern-change-core', 'onefish-core', ['read'], { toolsApi: 'getAll' });
+    h.liveAgents.push(main.agent);
+    h.agentCreated(main.agent);
+    assert.equal(main.tools.calls.length, 0, '0.3 core 在主流程中不应被 work 工具 restrict');
+    dispose();
+  }
+
+  // 0.3 读 API 不可用：显式 WARN，仍要按静态名单摘 8 个工作工具，不能误报成空的工具清单。
+  {
+    const work = makeAgent('modern-no-api', 'onefish-work', ['read'], { toolsApi: 'none' });
+    const h = createIsolationHarness({ live: [work.agent], toolsApi: 'getAll' });
+    const dispose = h.register();
+    assert.equal(work.tools.calls.length, 1, 'API 不可用时仍能按 8 个静态工具名防护');
+    assert.deepEqual(work.tools.calls[0].deny.slice().sort(), [...allWorkToolNames].sort());
+    assert.ok(
+      h.logs.some((line) => line.includes('WARN') && line.includes('工具清单 API 不可用')),
+      '缺少 definitions/getAll 必须显式 WARN',
+    );
+    assert.ok(!h.logs.some((line) => line.includes('当前确实没有可见工具')), '不能把 API 不可用当成空清单');
+    dispose();
+  }
+
+  // 0.3 读 API 可用但返回空清单：是“真的没有工具”，不应打 API 不可用 WARN。
+  {
+    const standard = makeAgent('modern-empty', 'standard', [], { toolsApi: 'getAll' });
+    const h = createIsolationHarness({ live: [standard.agent], toolsApi: 'getAll' });
+    const dispose = h.register();
+    assert.equal(standard.tools.calls.length, 1);
+    assert.ok(
+      h.logs.some((line) => line.includes('工作会话工具清单为空') && line.includes('API 可用')),
+      'API 可用且为空要显式记录空清单',
+    );
+    assert.ok(!h.logs.some((line) => line.includes('工具清单 API 不可用')), '空清单不是 API 不可用');
+    dispose();
+  }
+
+  // 0.3 检出 PTC 根：显式告警；PTC 不在支持范围。
+  {
+    const ptc = makeAgent('modern-ptc', 'onefish-core', ['run_code'], { toolsApi: 'getAll' });
+    const h = createIsolationHarness({ live: [ptc.agent], toolsApi: 'getAll' });
+    const dispose = h.register();
+    assert.equal(ptc.tools.calls.length, 0, 'Native-only 告警路径不应误删 PTC 的 run_code');
+    assert.ok(
+      h.logs.some((line) => line.includes('PTC') && line.includes('暂不支持')),
+      'getAll 只返回 run_code 时应显式说明 PTC 不支持',
+    );
+    dispose();
+  }
+
+  // 0.3 restrict 失败：不冒泡、回滚记账，下次 tools/change 重试完整名单。
+  {
+    let failing = true;
+    const work = makeAgent('modern-rollback', 'onefish-work', [...toolNames], {
+      toolsApi: 'getAll',
+      throwOnRestrict: () => failing,
+    });
+    const h = createIsolationHarness({ live: [work.agent], toolsApi: 'getAll' });
+    assert.doesNotThrow(() => h.register(), '0.3 回填里的 restrict 抛错不许冒泡');
+    assert.equal(work.tools.calls.length, 1);
+    assert.ok(h.logs.some((line) => line.includes('隔离失败')), 'restrict 抛错应记日志');
+    failing = false;
+    h.toolsChange();
+    assert.equal(work.tools.calls.length, 2, '回滚后下一次 tools/change 应重试');
+    assert.deepEqual(
+      work.tools.calls[1].deny.slice().sort(),
+      [...allWorkToolNames, ...expectedDeny].sort(),
+      '重试应是完整名单，证明上次失败没有记账',
+    );
+  }
+
+  // 0.3 重入：restrict 同步触发 tools/change 时不能递归/顺带摘另一个 agent。
+  {
+    const workB = makeAgent('modern-reentry-b', 'onefish-work', [...toolNames], { toolsApi: 'getAll' });
+    const box = { fire: () => {}, bCallsDuringA: -1 };
+    let reentered = 0;
+    const workA = makeAgent('modern-reentry-a', 'onefish-work', [...toolNames], {
+      toolsApi: 'getAll',
+      onRestrict: () => {
+        reentered += 1;
+        box.fire();
+        box.bCallsDuringA = workB.tools.calls.length;
+      },
+    });
+    const h = createIsolationHarness({ live: [workA.agent, workB.agent], toolsApi: 'getAll' });
+    box.fire = () => h.toolsChange();
+    const dispose = h.register();
+    assert.equal(reentered, 1, '0.3 回填期间应同步重入一次 tools/change');
+    assert.equal(workA.tools.calls.length, 1, '重入不许递归，A 只 restrict 一次');
+    assert.equal(box.bCallsDuringA, 0, '重入应被 sweeping 挡掉，不许在 A 的 restrict 里顺带摘 B');
+    assert.equal(workB.tools.calls.length, 1, '外层扫到 B 时正常摘一次');
+    h.toolsChange();
+    assert.equal(workA.tools.calls.length, 1, '已记账后不再重复');
+    assert.equal(workB.tools.calls.length, 1);
+    dispose();
   }
 
   // ── 按任务选模型：agent.model.select（不碰全局默认）───────────────────────

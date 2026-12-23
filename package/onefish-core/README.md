@@ -8,11 +8,27 @@
 
 - 顶层 DSH 插件宿主：`onefish-core`（OneFish profile 中唯一的顶层 bundle）
 - 内部子组件：Core 从 `components/*/lib/index.js` 装载B站与自用定时记事，并注册到 Core component registry；它们不是独立DSH bundle
-- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / board_read / board_write / idle_* / persona_get / session_get；主会话另有只读 `memory_preflight`）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集 8 个（含 `memory_day_read`，不含 preflight）
+- Core MCP server：`lib/mcp-core.mjs`（memory_* / memory_archive_search / memory_maintain / board_read / board_write / idle_* / persona_get / session_get；主会话另有只读 `memory_preflight`）；`ONEFISH_MCP_PROFILE=memory` 时只注册记忆整理工具集 5 个：`persona_get`、`memory_day_read`、`memory_search`、`memory_list`、`memory_apply_ops`（不含 preflight）
 - B站与定时记事的 MCP 客户端也挂在 `onefish-core` preset 里；这不等于组件包进入 profile bundles。preset 里的 MCP `command` 用 PATH 中的 `node`，仓库/数据路径用 `!!js` 在加载时从 `DSH_HOME` / `USERPROFILE` 派生，不写死本机路径；`node` 不在 PATH 时 MCP 不会加载
 - agent preset：`onefish-core`（对话/记忆/频道/编排）、`onefish-work`（执行：读写文件、命令、后台任务、完整 web）与 `onefish-memory`（日终记忆整理分身；新 preset 需重启/重载 DSH 才认）
-- 工作会话工具：`session_list`、`work_start`、`work_send`、`work_status`、`work_read`、`work_stop`（只对 `onefish-core` preset 可见）
-- 记忆整理分身工具面兜底：宿主侧 `lib/memory-tool-guard.js` 用 `tools.definitions(agent)` 读取当前 agent 作用域可见的工具（不传 scope 只看全局层，看不到 preset 继承工具），再用 `tools.restrict` 只保留 8 个 `mcp__onefish-memory__*`；只处理 `onefish-memory`，不影响 core/worker。2026-12-17 实测摘 33 个、会话只剩 8 个工具
+- 工作会话工具 8 个：`session_list`、`work_start`、`work_send`、`work_status`、`work_read`、`work_stop`、`work_log`、`work_log_note`（只对 `onefish-core` preset 可见；`work.enabled=false` 时只有 `work_log` 保留）
+- 记忆整理分身工具面兜底：0.2 用 `tools.definitions(agent)`，0.3 用 `tools.getAll(agent)` 读取当前 agent 作用域可见工具；再用 `tools.restrict` 只保留 5 个 `mcp__onefish-memory__*` 白名单工具，并用 `ctx.tools.guard` 做执行期兜底。只处理 `onefish-memory`，不影响 core/worker。2026-12-17 的 8 个工具计数是 0.2.2 旧版实测；现行白名单为 5 个，2026-12-23 起覆盖 0.2.2 与 0.3.x 双版本
+
+## DSH 0.2.2-rc.3 / 0.3.x 双版本兼容（2026-12-23）
+
+同一份 `onefish-core` 同时支持 DSH 0.2.2-rc.3（现役桌面）与 0.3.x（当前验证目标 `0.3.0-rc.5`）；不新增 `@deepseek-ai/*` 依赖、不写 `engines.dsh` 或 DSH `peerDependencies`。
+
+- **版本判别**：注册时看 `typeof ctx.tools?.definitions === 'function'`。0.2 有 `definitions`，0.3 移除该 API、改用 `getAll`。
+- **8 个工作/会话工具**：
+  - 0.2：`register(definition, { when })` 保持原行为。
+  - 0.3：`register(definition)` 单参；在 `agent/created` 与 `tools/change` 的 sweep 中，对每个存活 Agent 按 `visibleFor` 语义在 Agent scope 调 `restrict({ deny })`：非 `onefish-core` 摘全部 8 个；`onefish-core` 且 `work.enabled=false` 只保留 `work_log`（摘其余 7 个）；启用时全保留。
+  - `requireMainCaller()` 执行期校验不变；增量 deny、重入保护、失败回滚与日志保留。
+- **读可见工具**：0.2 用 `definitions(agent)`（work-sessions 的旧 MCP 兜底保留无 scope 的 `definitions()` 全局视图）；0.3 用 `getAll(agent)`。两个 API 都不存在时打 `WARN`；「API 可用但返回空」有独立日志，不再混淆。旧 MCP 兜底仍会在 `onefish-work` 上补摘三组 onefish MCP 与三个资源工具。
+- **记忆整理分身**：白名单 5 个 `mcp__onefish-memory__*`；3.x 的 `getAll(agent)` 只返回 `run_code` 时判断为 PTC 根迹象，显式说明不支持且不把 `run_code` 交给 `restrict`。
+- **Native only / PTC 暂不支持**：默认 `dsh-base` 使用 Native 根，OneFish 的可见性逻辑按 Native 实现。若检出 PTC 根（`getAll(agent)` 仅 `run_code`），日志明确写 `PTC 暂不支持`；执行期 guard 会拒绝 onefish-memory 的非白名单调用（包括 `run_code`），可见性不是 PTC 支持承诺。
+- **已知边界（0.3 Web 默认 profile 的 CUA）**：宿主 CUA 集成以 Agent-owned scope 给每个 Agent 注册 `cua_run_code`；它不属于该 Agent 从上层继承的工具，`agent.ctx.tools.restrict` 摘不掉。因此 `onefish-memory` 的 `getAll(agent)` 在默认 Web profile 下是「5 个白名单 + `cua_run_code`」；执行期 `ctx.tools.guard` 会拒绝这个非白名单工具，但模型工具目录里仍看得到它。若要严格只显示 5 个，需要宿主层关闭/收敛 CUA，或给 preset 加 `tool-registry-native` allow（0.2.2 侧尚未验证，因此未在本次改动中加入）。
+- **测试**：`npm test` 47 个测试文件，既有 0.2 `definitions` + `when` 用例，也有 0.3 单参 `register`、Agent scope `restrict` deny 集合、`getAll(agent)` 白名单、API 缺失 WARN、空清单、PTC 告警、guard 注销等用例。
+- **隔离实测（2026-12-23，DSH 0.3.0-rc.5）**：用独立 `DSH_HOME`/profile/端口 `43124`、全新空 `ONEFISH_CORE_HOME`；插件从本工作树链接。0.3 路径激活、三个 preset 解析、日会话自动创建均成功；`getAll(agent)` 记录为 core 总 49（含 8 个工作工具）、work 总 13（0 个工作工具）、standard 总 33（0 个工作工具）、memory 总 6（5 个白名单 + 上述 `cua_run_code`，0 个工作工具）。实例在 **Node v26.13.0** 上启动成功，但该版本低于 0.3.0-rc.5 的 engines 要求（`^24.22.3 || >=26.13.1`），只能作非受支持环境的兼容性观察。详见 `docs/HANDOFF.md`。
 
 ## 暂不参与的组件
 

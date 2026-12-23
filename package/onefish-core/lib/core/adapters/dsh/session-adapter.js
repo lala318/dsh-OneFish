@@ -3,12 +3,10 @@
  *
  * Core 只认这里的抽象；DSH 版本变化时改这一层，不改 day/session/archive 规则。
  */
-import { randomUUID } from 'node:crypto';
 
 export function createDshSessionAdapter({
   sessionController,
   workspaceRegistry = null,
-  sessions = null,
   logger = () => {},
   historyPageMessages = 200,
   historyMaxPages = 50,
@@ -153,6 +151,9 @@ export function createDshSessionAdapter({
     return all;
   }
 
+  /**
+   * 归档会话。
+   */
   async function archive(sessionId, { stopActivity = true } = {}) {
     if (!workspaceRegistry || typeof workspaceRegistry.archiveSession !== 'function') {
       throw new Error('workspaceRegistry.archiveSession is not available');
@@ -161,41 +162,5 @@ export function createDshSessionAdapter({
     logger(`DSH 会话已归档：${sessionId}`);
   }
 
-  /**
-   * 把一段文本作为 developer/message 写进日会话。
-   *
-   * @deprecated 不要再给开机包/时间戳/召回用：DSH 的 projectToolUpdates 会丢弃
-   * 所有「不属于工具更新」的 developer/message，它们在轨迹里可见但模型看不到。
-   * 文本上下文统一走 `context-injector.js` 的 agent/pre-step 注入。
-   * 保留这个方法只给需要写工具更新块的调用方；DSH v4 要求匹配 open turn/step。
-   */
-  async function injectContext(sessionId, text, { turn, step } = {}) {
-    if (!text || !String(text).trim()) throw new Error('boot pack text is empty');
-    const turnNo = Number(turn);
-    const stepNo = Number(step);
-    if (!Number.isSafeInteger(turnNo) || turnNo < 0 || !Number.isSafeInteger(stepNo) || stepNo < 0) {
-      return { seq: null, skipped: true, reason: 'no open turn/step' };
-    }
-    if (!sessions || typeof sessions.get !== 'function') throw new Error('sessions service is not available');
-    const session = sessions.get(sessionId);
-    if (!session || typeof session.append !== 'function') throw new Error(`session not found: ${sessionId}`);
-    const event = session.append(
-      'developer/message',
-      {
-        turn: turnNo,
-        step: stepNo,
-        message: {
-          // DSH v4 developer message 必须是完整消息：id + producer-owned source。
-          id: randomUUID(),
-          role: 'developer',
-          content: [{ type: 'text', text: String(text) }],
-          source: { kind: 'onefish-core' },
-        },
-      },
-      { surfaceOp: 'append' },
-    );
-    return { seq: event?.seq ?? null };
-  }
-
-  return { ensureWorkspace, attachWorkspace, createDaily, history, archive, injectContext, configure };
+  return { ensureWorkspace, attachWorkspace, createDaily, history, archive, configure };
 }

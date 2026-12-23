@@ -20,6 +20,11 @@ import { contentText } from './core/domain/consolidation.js';
 import { usableMessages } from './core/domain/day-messages.js';
 import { dayKeyOf, DEFAULT_ROLLOVER_HOUR } from './core/domain/day.js';
 import { extractOpenItems } from './core/domain/work-log.js';
+import {
+  hasLegacyToolsApi,
+  readVisibleToolNames,
+  isPtcRootToolList,
+} from './tools-compat.js';
 
 const STATE_FILE = 'work-sessions.json';
 const RESULT_DIR = 'work-results';
@@ -267,7 +272,63 @@ export function createWorkSessionTools({
   const MCP_TOOL_PREFIXES = ['mcp__onefish-core__', 'mcp__onefish-bili__', 'mcp__onefish-self-reminder__'];
   const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
   const deniedByAgent = new WeakMap(); // agent → Set<已经提交给 restrict 的工具名>
+  const noticedByAgent = new WeakMap(); // agent → Set<已经警示/提示过一次的工具状态>
+  const noticedGlobal = new Set();
   let sweeping = false; // restrict 会同步发 tools/change，扫活 agent 时用它挡重入
+
+  /** 同一 agent 的 API 缺失/PTC/空清单提示只打一次，避免每次 tools/change 刷屏。 */
+  function noteOnce(agent, key, line) {
+    if (agent && (typeof agent === 'object' || typeof agent === 'function')) {
+      let seen = noticedByAgent.get(agent);
+      if (!seen) {
+        seen = new Set();
+        noticedByAgent.set(agent, seen);
+      }
+      if (seen.has(key)) return false;
+      seen.add(key);
+    } else {
+      const globalKey = `global:${key}`;
+      if (noticedGlobal.has(globalKey)) return false;
+      noticedGlobal.add(globalKey);
+    }
+    logger(line);
+    return true;
+  }
+
+  /**
+   * 统一描述一次工具清单读取：API 缺失、调用失败、PTC 根、真没有工具是四件事，
+   * 不能都当空数组静默略过。
+   */
+  function noteToolRead(agent, read, label) {
+    const id = agent?.id || '未知会话';
+    if (!read.api) {
+      noteOnce(
+        agent,
+        `${label}:tools-api-unavailable`,
+        `WARN ${label}工具清单 API 不可用：definitions 与 getAll 都不存在，无法读取（会话 ${id}）；不能当作「当前没有工具」`,
+      );
+      return;
+    }
+    if (read.error) {
+      logger(`WARN ${label}工具清单读取失败：${read.error}（会话 ${id}）`);
+      return;
+    }
+    if (isPtcRootToolList(read)) {
+      noteOnce(
+        agent,
+        `${label}:ptc-root`,
+        `WARN 检测到 PTC 工具根（getAll(agent) 只列 run_code）：OneFish 仅适配 Native 根，PTC 暂不支持（会话 ${id}）`,
+      );
+      return;
+    }
+    if (read.names.length === 0) {
+      noteOnce(
+        agent,
+        `${label}:tools-empty`,
+        `${label}工具清单为空：${read.api}() API 可用，当前确实没有可见工具（会话 ${id}）`,
+      );
+    }
+  }
 
   // ── 状态文件 ──────────────────────────────────────────────────
   function emptyState() {
@@ -1289,6 +1350,9 @@ export function createWorkSessionTools({
     ),
   ];
 
+  /** 8 个工作/会话工具的名字；0.3 没有 `when`，据此在 Agent scope 上做 deny。 */
+  const WORK_TOOL_NAMES = definitions.map((definition) => definition.name);
+
   /** preset 投影优先、session header 兜底；都拿不到返回 null。 */
   function presetIdOf(agent) {
     try {
@@ -1304,50 +1368,64 @@ export function createWorkSessionTools({
     return typeof header === 'string' && header ? header : null;
   }
 
-  /** 从公开的全局工具视图里挑出要摘的 MCP 工具（definitions 是 dsh-tools 的 public 方法）。 */
-  function mcpToolDenyList(tools) {
-    let definitions = [];
-    try {
-      definitions = typeof tools?.definitions === 'function' ? tools.definitions() : [];
-    } catch (error) {
-      logger(`读取全局工具清单失败：${error?.message ?? error}`);
-      return [];
-    }
+  /** 从工具清单里挑出要摘的 MCP 资源与三组 onefish MCP 工具。 */
+  function mcpDenyNames(toolNames) {
+    const names = Array.isArray(toolNames) ? toolNames : [];
     const deny = new Set();
-    for (const definition of Array.isArray(definitions) ? definitions : []) {
-      const name = String(definition?.name || '');
-      if (!name) continue;
+    for (const name of names) {
       if (MCP_RESOURCE_TOOLS.has(name) || MCP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) deny.add(name);
     }
     return [...deny];
   }
 
   /**
-   * 只作用于传入 agent 的 scope：把三组 MCP 工具和通用资源工具从工作会话里摘掉。
-   *
-   * 三条 MCP 现在只挂在 onefish-core preset，worker 本来就连不到，这里保留作兜底：
-   * 全局工具视图通常为空，函数直接返回 false，不会产生隔离日志。若日志又出现
-   * 「工作会话 MCP 工具已隔离」，说明 MCP 被挂回了 profile 顶层，需要排查。
-   *
+   * 读工作会话可见工具：0.2 保留历史的无 scope `definitions()` 全局视图；0.3 用
+   * `getAll(agent)` 以包含 Agent 继承工具。读不到 API 与 API 返回空清单是不同情况。
+   */
+  function mcpToolDenyList(tools, agent, modern, existingRead = null) {
+    const read = existingRead
+      || readVisibleToolNames(tools, modern ? { scope: agent } : { legacyUnscoped: true });
+    if (!existingRead) {
+      if (modern) {
+        noteToolRead(agent, read, '工作会话');
+      } else if (!read.api) {
+        noteOnce(
+          agent,
+          'work-mcp-tools-api-unavailable',
+          `WARN 工作会话 MCP 工具清单 API 不可用：agent.ctx.tools.definitions 不存在（会话 ${agent?.id || '未知会话'}）`,
+        );
+      } else if (read.error) {
+        logger(`读取全局工具清单失败：${read.error}`);
+      }
+    }
+    return mcpDenyNames(read.names);
+  }
+
+  function workToolDenyList(agent) {
+    return WORK_TOOL_NAMES.filter((name) => !visibleFor(agent, name));
+  }
+
+  /**
    * 只把「这次新增」的名字交给 restrict（restriction 是追加语义，重发全名单只会留重复条目）；
    * 先记账再 restrict —— restrict 会同步发 tools/change，重入时算出的待摘名单已经为空。
-   * restrict 抛错（名单里的名字刚好被注销）时回滚这一批，等下一次事件重试。
-   * 调用方负责兜异常：agent/created 是 serial 事件，抛错会拖垮建会话。
+   * restrict 抛错（名单里的名字登记表可能刚好被注销）时回滚这一批，等下一次事件重试。
+   * 0.3 会把 8 个工作工具与工作会话 MCP 兜底名单合并成一次 restrict。
    */
-  function isolateWorkAgent(agent) {
-    const tools = agent?.ctx?.tools;
-    if (!tools || typeof tools.restrict !== 'function') return false;
-    const preset = presetIdOf(agent);
-    if (!preset) {
-      logger(`工作会话 MCP 隔离跳过：无法确定 preset（${agent?.id || '未知会话'}）`);
-      return false;
-    }
-    if (preset !== WORK_PRESET) return false;
-    const deny = mcpToolDenyList(tools);
-    if (!deny.length) return false;
+  function applyAgentDeny(agent, tools, { workDeny = [], mcpDeny = [] } = {}) {
+    const workSet = new Set(workDeny);
+    const mcpSet = new Set(mcpDeny);
     const denied = deniedByAgent.get(agent);
-    const pending = denied ? deny.filter((name) => !denied.has(name)) : deny;
-    if (!pending.length) return false;
+    const pendingSet = new Set();
+    const pendingWork = [];
+    const pendingMcp = [];
+    for (const name of [...workSet, ...mcpSet]) {
+      if (!name || pendingSet.has(name) || denied?.has(name)) continue;
+      pendingSet.add(name);
+      if (workSet.has(name)) pendingWork.push(name);
+      else pendingMcp.push(name);
+    }
+    if (!pendingSet.size) return false;
+    const pending = [...pendingSet];
     const next = new Set(denied || []);
     for (const name of pending) next.add(name);
     deniedByAgent.set(agent, next);
@@ -1359,12 +1437,72 @@ export function createWorkSessionTools({
       if (!next.size) deniedByAgent.delete(agent);
       throw error;
     }
-    logger(`工作会话 MCP 工具已隔离：${agent?.id || '未知会话'}（本次 ${pending.length} 个，累计 ${next.size} 个）`);
+    const id = agent?.id || '未知会话';
+    if (pendingMcp.length) {
+      const mcpTotal = [...next].filter((name) => mcpSet.has(name)).length;
+      logger(`工作会话 MCP 工具已隔离：${id}（本次 ${pendingMcp.length} 个，累计 ${mcpTotal} 个）`);
+    }
+    if (pendingWork.length) {
+      const workTotal = [...next].filter((name) => workSet.has(name)).length;
+      logger(`工作会话工具可见性已收紧：${id}（本次工作工具 ${pendingWork.length} 个，累计 ${workTotal} 个）`);
+    }
     return true;
   }
 
   /**
-   * 扫一遍存活 agent，只补摘 onefish-work 的；单个 agent 的异常只记日志。
+   * 按 DSH tools API 版本收紧传入 agent 的工具面：
+   * - 0.2（root ctx.tools 有 definitions）：用 register(definition, { when }) 控制可见性；
+   *   这里保留原 onefish-work MCP 兜底；
+   * - 0.3（无 definitions，使用 getAll）：register(definition) 单参，按 visibleFor 语义在
+   *   Agent scope 上 restrict；非 onefish-core 摘 8 个，主会话 workflow 关闭时只留 work_log。
+   *   读取 getAll(agent) 时若只看到 run_code，显式记录 PTC 不支持；Native 默认路径支持。
+   */
+  function isolateWorkAgent(agent) {
+    const tools = agent?.ctx?.tools;
+    const modern = !hasLegacyToolsApi(ctx?.tools);
+    if (!tools || typeof tools.restrict !== 'function') {
+      if (modern) {
+        noteOnce(
+          agent,
+          'work-restrict-unavailable',
+          `WARN 工作会话工具面隔离 API 不可用：agent.ctx.tools.restrict 不存在（会话 ${agent?.id || '未知会话'}）`,
+        );
+      }
+      return false;
+    }
+    const preset = presetIdOf(agent);
+
+    if (!modern) {
+      if (!preset) {
+        logger(`工作会话 MCP 隔离跳过：无法确定 preset（${agent?.id || '未知会话'}）`);
+        return false;
+      }
+      if (preset !== WORK_PRESET) return false;
+      const mcpDeny = mcpToolDenyList(tools, agent, false);
+      if (!mcpDeny.length) return false;
+      return applyAgentDeny(agent, tools, { mcpDeny });
+    }
+
+    // 0.3：每个 Agent（不论 preset）都可能继承根作用域注册的 8 个工作工具。
+    const read = readVisibleToolNames(tools, { scope: agent });
+    noteToolRead(agent, read, '工作会话');
+    if (!preset) {
+      noteOnce(
+        agent,
+        'work-preset-unknown',
+        `WARN 工作会话 preset 无法确定（会话 ${agent?.id || '未知会话'}）：8 个工作工具按非 onefish-core 摘除，MCP 兜底跳过`,
+      );
+    }
+    const workDeny = workToolDenyList(agent);
+    const mcpDeny = preset === WORK_PRESET
+      ? mcpToolDenyList(tools, agent, true, read)
+      : [];
+    return applyAgentDeny(agent, tools, { workDeny, mcpDeny });
+  }
+
+  /**
+   * 扫一遍存活 agent：0.2 只补摘 onefish-work 的 MCP；0.3 还要按 preset 收紧所有
+   * agent 的 8 个工作工具可见性。单个 agent 的异常只记日志。
    *
    * 两个入口共用：插件加载时的回填（等不到 agent/created 的存量会话）和
    * tools/change（MCP 重连后新注册的工具名、以及建会话时 MCP 还没起来的情况）。
@@ -1381,6 +1519,7 @@ export function createWorkSessionTools({
       return 0;
     }
     if (!Array.isArray(live) || !live.length) return 0;
+    const modern = !hasLegacyToolsApi(ctx?.tools);
     sweeping = true;
     let isolated = 0;
     try {
@@ -1388,13 +1527,17 @@ export function createWorkSessionTools({
         try {
           if (isolateWorkAgent(agent)) isolated += 1;
         } catch (error) {
-          logger(`工作会话 MCP 隔离失败：${error?.message ?? error}`);
+          logger(`工作会话工具面隔离失败：${error?.message ?? error}`);
         }
       }
     } finally {
       sweeping = false;
     }
-    if (isolated) logger(`工作会话 MCP 工具补摘：${isolated} 个会话（${reason}）`);
+    if (isolated) {
+      logger(modern
+        ? `工作会话工具可见性补收紧：${isolated} 个会话（${reason}）`
+        : `工作会话 MCP 工具补摘：${isolated} 个会话（${reason}）`);
+    }
     return isolated;
   }
 
@@ -1462,10 +1605,13 @@ export function createWorkSessionTools({
       logger('工作会话工具未注册：ctx.tools 不可用');
       return disposeListeners;
     }
-    const disposers = definitions.map((definition) => tools.register(definition, {
-      when: ({ agent }) => visibleFor(agent, definition.name),
-    }));
-    logger(`工作会话工具已注册：${definitions.map((definition) => definition.name).join(', ')}`);
+    const legacyVisibility = hasLegacyToolsApi(tools);
+    const disposers = legacyVisibility
+      ? definitions.map((definition) => tools.register(definition, {
+        when: ({ agent }) => visibleFor(agent, definition.name),
+      }))
+      : definitions.map((definition) => tools.register(definition));
+    logger(`工作会话工具已注册：${definitions.map((definition) => definition.name).join(', ')}（${legacyVisibility ? 'definitions/when 兼容路径' : 'getAll/restrict 0.3 路径，Native'}）`);
     return () => {
       for (const dispose of disposers) {
         try { dispose?.(); } catch {}

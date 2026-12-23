@@ -5,17 +5,7 @@
 import assert from 'node:assert/strict';
 import { createDshSessionAdapter } from '../lib/core/adapters/dsh/session-adapter.js';
 
-const calls = { create: [], rename: [], events: [], archive: [], workspaceCreate: [], append: [], attach: [] };
-const sessions = {
-  get(sessionId) {
-    return {
-      append(type, data, opts) {
-        calls.append.push({ sessionId, type, data, opts });
-        return { seq: 42 };
-      },
-    };
-  },
-};
+const calls = { create: [], rename: [], events: [], archive: [], workspaceCreate: [], attach: [] };
 const controller = {
   async create(request) {
     calls.create.push(request);
@@ -75,7 +65,6 @@ const workspaceRegistry = {
 const adapter = createDshSessionAdapter({
   sessionController: controller,
   workspaceRegistry,
-  sessions,
   historyPageMessages: 2,
   historyMaxPages: 5,
 });
@@ -115,21 +104,5 @@ assert.equal(calls.events[0].address.sessionId, 'session-adapter-1');
 
 await adapter.archive('session-adapter-1');
 assert.deepEqual(calls.archive, [{ sessionId: 'session-adapter-1', options: { stopActivity: true } }]);
-
-const injected = await adapter.injectContext('session-adapter-1', '【OneFish 开机包】', { turn: 2, step: 3 });
-assert.equal(injected.seq, 42);
-assert.equal(calls.append.length, 1);
-assert.equal(calls.append[0].type, 'developer/message');
-assert.equal(calls.append[0].data.turn, 2);
-assert.equal(calls.append[0].data.step, 3);
-assert.match(calls.append[0].data.message.id, /^[0-9a-f-]{36}$/);
-assert.equal(calls.append[0].data.message.role, 'developer');
-assert.deepEqual(calls.append[0].data.message.source, { kind: 'onefish-core' });
-assert.equal(calls.append[0].data.message.content[0].text, '【OneFish 开机包】');
-assert.deepEqual(calls.append[0].opts, { surfaceOp: 'append' });
-
-const skipped = await adapter.injectContext('session-adapter-1', 'no open turn');
-assert.equal(skipped.skipped, true);
-assert.equal(calls.append.length, 1);
 
 console.log('✅ DSH 会话适配层测试通过');

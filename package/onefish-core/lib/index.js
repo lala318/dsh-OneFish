@@ -54,18 +54,13 @@ export async function apply(ctx) {
   };
   let sessionAdapter = null;
   let workspaceRegistry = null;
-  let sessions = null;
   try {
     try {
       workspaceRegistry = ctx.get?.('workspaceRegistry') ?? ctx.workspaceRegistry ?? null;
     } catch {}
-    try {
-      sessions = ctx.get?.('sessions') ?? ctx.sessions ?? null;
-    } catch {}
     sessionAdapter = createDshSessionAdapter({
       sessionController: ctx.sessionController,
       workspaceRegistry,
-      sessions,
       logger: toPluginLog,
     });
   } catch (error) {
@@ -75,7 +70,6 @@ export async function apply(ctx) {
   const memoryCompletion = createDshCompletion({
     sessionController: ctx.sessionController,
     workspaceRegistry,
-    sessions,
     preset: 'onefish-core',
     cwd: REPO_ROOT,
     logger: toPluginLog,

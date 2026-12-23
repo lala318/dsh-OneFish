@@ -37,19 +37,17 @@ function makeAgent(id, preset, names, {
   throwOnRestrict = false,
   headerPreset = preset,
   onRestrict = null,
+  toolsApi = 'definitions',
 } = {}) {
   const calls = [];
   const definitionScopes = [];
+  const getAllScopes = [];
   const shouldThrow = () => (typeof throwOnRestrict === 'function' ? throwOnRestrict() : throwOnRestrict);
   const tools = {
     calls,
     names,
     definitionScopes,
-    // DSH 真实语义：省略 scope 是全局视图，看不到 preset 作用域的工具。
-    definitions: (scope) => {
-      definitionScopes.push(scope);
-      return scope === undefined ? [] : names.map((name) => ({ name }));
-    },
+    getAllScopes,
     restrict(filter) {
       calls.push(filter);
       onRestrict?.(filter);
@@ -57,6 +55,19 @@ function makeAgent(id, preset, names, {
       return () => {};
     },
   };
+  if (toolsApi === 'definitions' || toolsApi === 'both') {
+    // DSH 0.2 真实语义：省略 scope 是全局视图，看不到 preset 作用域的工具。
+    tools.definitions = (scope) => {
+      definitionScopes.push(scope);
+      return scope === undefined ? [] : names.map((name) => ({ name }));
+    };
+  }
+  if (toolsApi === 'getAll' || toolsApi === 'both') {
+    tools.getAll = (scope) => {
+      getAllScopes.push(scope);
+      return names.map((name) => ({ name }));
+    };
+  }
   const header = headerPreset === undefined ? {} : { agentPreset: headerPreset };
   return {
     agent: { id, session: { ...(preset ? { preset } : {}), header }, ctx: { tools } },
@@ -65,12 +76,25 @@ function makeAgent(id, preset, names, {
 }
 
 /** 独立 harness：自己的 ctx / 监听表 / 存活 agent 列表。 */
-function createHarness({ live = [] } = {}) {
+function createHarness({ live = [], guardApi = true } = {}) {
   const handlers = new Map();
   const liveAgents = [...live];
   const harnessLogs = [];
+  const guards = [];
+  const harnessTools = {
+    register: () => () => {},
+  };
+  if (guardApi) {
+    harnessTools.guard = (fn) => {
+      guards.push(fn);
+      return () => {
+        const index = guards.indexOf(fn);
+        if (index >= 0) guards.splice(index, 1);
+      };
+    };
+  }
   const harnessCtx = {
-    tools: { register: () => () => {} },
+    tools: harnessTools,
     on(event, handler) {
       handlers.set(event, handler);
       return () => { if (handlers.get(event) === handler) handlers.delete(event); };
@@ -89,6 +113,7 @@ function createHarness({ live = [] } = {}) {
     handlers,
     liveAgents,
     logs: harnessLogs,
+    guards,
     register: () => guard.register(),
     agentCreated: (agent) => handlers.get('agent/created')({ agent }),
     toolsChange: () => handlers.get('tools/change')(),
@@ -240,4 +265,119 @@ function createHarness({ live = [] } = {}) {
     assert.deepEqual(agent.tools.calls[0].deny.slice().sort(), RESOURCE_TOOLS.slice().sort());
   }
 
-console.log('✅ 记忆整理分身运行时工具面兜底测试通过');
+  // ── DSH 0.3：getAll(agent) 路径 ──────────────────────────────────────────
+  {
+    const harness = createHarness({ live: [] });
+    harness.register();
+    const names = [...ALLOWED, ...EXTRA_TOOLS];
+    const agent = makeAgent('agent-memory-getAll', 'onefish-memory', names, { toolsApi: 'getAll' });
+    harness.liveAgents.push(agent.agent);
+    harness.agentCreated(agent.agent);
+    assert.equal(agent.tools.calls.length, 1, '0.3 getAll 路径应被 restrict 一次');
+    assert.ok(agent.tools.getAllScopes.length > 0, '0.3 必须调 getAll(scope)');
+    assert.ok(
+      agent.tools.getAllScopes.every((scope) => scope === agent.agent),
+      'getAll(agent) 必须传发起调用的 agent（DSH ScopeKey）',
+    );
+    assert.equal(agent.tools.definitionScopes.length, 0, '没有 definitions 时不应调用旧 API');
+    const deny = agent.tools.calls[0].deny;
+    assert.deepEqual(deny.slice().sort(), EXTRA_TOOLS.slice().sort(), '0.3 只摘白名单外的工具');
+    const remaining = names.filter((name) => !deny.includes(name)).sort();
+    assert.deepEqual(remaining, ALLOWED, '0.3 运行时也只剩白名单 5 个工具');
+  }
+
+  // 0.3 增量补摘：新的白名单外工具出现后，用 getAll 重新算并只摘新增项。
+  {
+    const harness = createHarness({ live: [] });
+    harness.register();
+    const names = [...ALLOWED.slice(0, 4), ...RESOURCE_TOOLS];
+    const agent = makeAgent('agent-memory-getAll-inc', 'onefish-memory', names, { toolsApi: 'getAll' });
+    harness.liveAgents.push(agent.agent);
+    harness.agentCreated(agent.agent);
+    assert.equal(agent.tools.calls.length, 1);
+    assert.deepEqual(agent.tools.calls[0].deny.slice().sort(), RESOURCE_TOOLS.slice().sort());
+
+    agent.tools.names.push('mcp__other-server__late');
+    agent.tools.names.push(ALLOWED[ALLOWED.length - 1]);
+    harness.toolsChange();
+    assert.equal(agent.tools.calls.length, 2, '0.3 新工具应触发一次补摘');
+    assert.deepEqual(agent.tools.calls[1].deny, ['mcp__other-server__late']);
+    assert.ok(!agent.tools.calls[1].deny.includes(ALLOWED[ALLOWED.length - 1]));
+    harness.toolsChange();
+    assert.equal(agent.tools.calls.length, 2, '没有新增时不应重复 restrict');
+  }
+
+  // 0.3 读 API 不可用：显式 WARN，不能静默当空清单。
+  {
+    const harness = createHarness({ live: [] });
+    harness.register();
+    const agent = makeAgent(
+      'agent-memory-no-api',
+      'onefish-memory',
+      [...ALLOWED, ...EXTRA_TOOLS],
+      { toolsApi: 'none' },
+    );
+    harness.liveAgents.push(agent.agent);
+    harness.agentCreated(agent.agent);
+    assert.equal(agent.tools.calls.length, 0, '读不到 API 时无法计算白名单差集');
+    assert.ok(
+      harness.logs.some((line) => line.includes('WARN') && line.includes('工具清单 API 不可用')),
+      'definitions 和 getAll 都缺失时必须 WARN',
+    );
+    assert.ok(!harness.logs.some((line) => line.includes('当前确实没有可见工具')), '不能把 API 不可用当作空清单');
+  }
+
+  // 0.3 API 可用但返回空清单：这是「真没有工具」，与 API 不可用要区分。
+  {
+    const harness = createHarness({ live: [] });
+    harness.register();
+    const agent = makeAgent('agent-memory-empty', 'onefish-memory', [], { toolsApi: 'getAll' });
+    harness.agentCreated(agent.agent);
+    assert.equal(agent.tools.calls.length, 0);
+    assert.ok(
+      harness.logs.some((line) => line.includes('记忆整理分身工具清单为空') && line.includes('API 可用')),
+      'API 可用且为空必须有明确日志',
+    );
+    assert.ok(!harness.logs.some((line) => line.includes('工具清单 API 不可用')), '空清单不是 API 不可用');
+  }
+
+  // 0.3 PTC 根迹象：getAll 只有 run_code，不能把它交给 restrict（会抛错），显式说明不支持。
+  {
+    const harness = createHarness({ live: [] });
+    harness.register();
+    const agent = makeAgent('agent-memory-ptc', 'onefish-memory', ['run_code'], { toolsApi: 'getAll' });
+    harness.liveAgents.push(agent.agent);
+    harness.agentCreated(agent.agent);
+    assert.equal(agent.tools.calls.length, 0, 'run_code 是保留名，不能交给 restrict');
+    assert.ok(
+      harness.logs.some((line) => line.includes('PTC') && line.includes('暂不支持')),
+      '应显式记录 PTC 不支持',
+    );
+  }
+
+  // 执行期 guard：白名单放行；非白名单拒绝；非 memory agent 不影响；disposer 会注销。
+  {
+    const harness = createHarness({ live: [] });
+    const dispose = harness.register();
+    assert.equal(harness.guards.length, 1, '0.3/0.2 有 guard API 时应注册执行期兜底');
+    const guard = harness.guards[0];
+    const memory = makeAgent('agent-memory-guard', 'onefish-memory', [...ALLOWED], { toolsApi: 'getAll' });
+    for (const name of ALLOWED) {
+      assert.equal(guard({ agent: memory.agent, name }), undefined, `白名单工具应放行：${name}`);
+    }
+    const denied = guard({ agent: memory.agent, name: 'read' });
+    assert.equal(typeof denied, 'string');
+    assert.match(denied, /onefish-memory/);
+    assert.ok(harness.logs.some((line) => line.includes('执行期 guard 拒绝') && line.includes('read')));
+
+    const core = makeAgent('agent-core-guard', 'onefish-core', ['read'], { toolsApi: 'getAll' });
+    assert.equal(guard({ agent: core.agent, name: 'read' }), undefined, '非 memory agent 不拦截');
+    assert.equal(guard({ name: 'read' }), undefined, '没有 agent 的工具调用不拦截');
+    assert.equal(typeof guard({ agent: memory.agent, name: 'run_code' }), 'string', 'PTC 不支持，拒绝 run_code');
+    assert.equal(typeof guard({ agent: memory.agent, name: 'cua_run_code' }), 'string', '拒绝 DSH 宿主注入的 CUA 程序工具');
+
+    dispose();
+    assert.equal(harness.guards.length, 0, 'disposer 应注销执行期 guard');
+  }
+
+  console.log('✅ 记忆整理分身运行时工具面兜底测试通过');

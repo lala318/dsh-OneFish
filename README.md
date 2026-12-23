@@ -4,6 +4,8 @@
 
 dsh-OneFish 插件：由 SurfCore 修改重构而来，目前只还原最小核心。插件功能还不够完善
 
+- **DSH 兼容**：同一分支同时支持现役 `0.2.2-rc.3` 与 `0.3.x`（验证目标 `0.3.0-rc.5`），按运行时 API 探测，不新增 DSH 包依赖；Native 根支持，PTC 暂不支持。细节见 [package/onefish-core/README.md](package/onefish-core/README.md)。
+
 ```text
 OneFish/
 ├─ package/

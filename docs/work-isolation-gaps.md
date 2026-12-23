@@ -6,7 +6,14 @@
 
 > **状态（2026-12-05）**：本文的 MCP 部分已被 `docs/mcp-preset-isolation.md` 复核更新。原文「MCP server 的 instructions 会进工作会话提示词」的结论不成立——那段提示词实际是 `dsh-mcp-resources` 的服务器名单段，三个 server 都未声明 instructions。下文相关两处已就地标注更正。
 >
-> **状态更新（2026-12-17）**：本文是 2026-12-05 的调研快照，当前主线为 `main`。三条 MCP 已于 2026-12-10（commit `3e8de28`）迁入 `onefish-core` preset，profile 顶层段已删除；worker 不再继承。`work-sessions.js` 的无参 `tools.definitions()` 按全局层摘工具的写法只适用于当时的旧布局，迁移后全局视图为空时自然 no-op。**不要把这段结论照抄到 `onefish-memory` guard**：preset 作用域的工具要用 `tools.definitions(agent)` 才读得到（Agent 即 ScopeKey）；2026-12-17 实测记忆整理 guard 摘 33 个、会话只剩 8 个白名单工具。
+> **状态更新（2026-12-17，0.2.2 历史快照）**：本文是 2026-12-05 的调研快照，当时的当前主线为 `main`。三条 MCP 已于 2026-12-10（commit `3e8de28`）迁入 `onefish-core` preset，profile 顶层段已删除；worker 不再继承。`work-sessions.js` 的无参 `tools.definitions()` 按全局层摘工具的写法只适用于当时的旧布局，迁移后全局视图为空时自然 no-op。**不要把这段结论照抄到 `onefish-memory` guard**：preset 作用域的工具要用 `tools.definitions(agent)` 才读得到（Agent 即 ScopeKey）；2026-12-17 实测记忆整理 guard 摘 33 个、会话只剩当时的 8 个白名单工具（现行 5 个）。
+>
+> **当前实现（2026-12-23，DSH 0.2.2-rc.3 + 0.3.x）**：正文是 2026-12-05 的 **0.2.2-rc.3 历史快照**，其中 `tools.definitions(...)` 的接口/行号、worker 只摘 MCP 的描述和“只剩 8 个白名单”的数字都不是现行实现，保留用于对照原方案。现行分支 `dsh-0.3-compat` 的实现是：
+> - 版本判别：注册时 `typeof ctx.tools?.definitions === 'function'`。0.2 用 `register(definition, { when })` + `definitions(scope)`；0.3 用单参 `register(definition)` + `getAll(scope)`。
+> - 工作工具：0.3 在 `agent/created` 与 `tools/change` 对所有存活 Agent 做 Agent-scope `restrict`：非 `onefish-core` deny 8 个工作/会话工具；`onefish-core` 且 workflow 关闭时只留 `work_log`（deny 其余 7 个）。MCP 兜底继续保留。
+> - 记忆整理：白名单现行 5 个（`persona_get`、`memory_day_read`、`memory_search`、`memory_list`、`memory_apply_ops`）；读 API 缺失会 WARN，空清单与 PTC 根分别有明确日志；额外注册 `ctx.tools.guard` 做执行期兜底。**0.3 Web 默认 profile 的 CUA 会以 Agent-owned scope 给每个 Agent 注册 `cua_run_code`，agent scope 的 `restrict` 摘不掉**，所以该 profile 下 memory 的 `getAll` 是 5 个白名单 + 这个工具；guard 会拒绝它。实机读数与待决项见 `docs/HANDOFF.md` 2026-12-23 节。
+> - 范围：Default Native only；PTC 暂不支持。`getAll(agent)` 只返回 `run_code` 时显式告警，`run_code` 视为保留名，不交给 `restrict`。
+> - 仍不依赖 `@deepseek-ai/*` 包、不设置 `engines.dsh`/peer。双版本测试与隔离实例结果见 `docs/HANDOFF.md` 与 `package/onefish-core/README.md`。下文历史快照中的 0.2.2/0.3.0 行号与结论请勿直接当现行接口依据。
 
 ---
 
@@ -23,8 +30,8 @@ $env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar
 
 - asar 文件本身：`$env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar`（约 209 MB）
 - `app.asar.unpacked\dsh\node_modules` 里只有原生模块（node-pty、koffi、fontkit 等），**没有** `dsh-tools` / `dsh-agent` 的 JS。
-- 桌面运行时版本（`$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json`）：`desktopVersion 0.2.2-rc.3`。
-- 本机另一个 DSH 依赖树 `$env:USERPROFILE\.dsh\surfcore-repo\node_modules\@deepseek-ai` 是 **0.1.1-rc.2**，包结构已经不同（那里叫 `dsh-agent-presets`，新版叫 `dsh-agent-preset` + `dsh-agent-preset-registry`）。**本文所有结论以 0.2.2-rc.3 的 asar 为准，没有引用 surfcore-repo 的旧版。**
+- 当时（2026-12-05 快照）的桌面运行时版本（`$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json`）：`desktopVersion 0.2.2-rc.3`。现行适配同时面向 0.2.2-rc.3 与 0.3.0-rc.5。
+- 本机另一个 DSH 依赖树 `$env:USERPROFILE\.dsh\surfcore-repo\node_modules\@deepseek-ai` 是 **0.1.1-rc.2**，包结构已经不同（那里叫 `dsh-agent-presets`，新版叫 `dsh-agent-preset` + `dsh-agent-preset-registry`）。**本历史快照的所有结论以 0.2.2-rc.3 的 asar 为准，没有引用 surfcore-repo 的旧版。**
 
 因为 PowerShell/read 工具都进不去 asar，我把需要的包解到了 `%TEMP%` 再阅读：
 

@@ -4,9 +4,11 @@
 
 本文只做调研：**没有**改 `package/` 下任何代码、**没有**改 profile、**没有**重载插件、**没有** commit / push、**没有**跑 `npm test`。唯一的写入是这份文档。
 
-> **2026-12-17 状态更新（先读）**：本文是 2026-12-05 的只读调研快照，文中的分支、基线 commit、行号和「未实测」均按当时口径保留；当前主线是 `main`。当时建议的迁移已完成：三条 `dsh-mcp-client` 已挂进 `onefish-core` preset（commit `3e8de28`，2026-12-10），profile 顶层三条已删除，setup 脚本只清理旧残留。2026-12-16 又新增 `onefish-memory` preset（`ONEFISH_MCP_PROFILE=memory`，8 个记忆工具）。当前实现细节见 `docs/HANDOFF.md` 与 `package/onefish-core/README.md`。
+> **2026-12-17 状态更新（0.2.2 历史快照，先读）**：本文是 2026-12-05 的只读调研快照，文中的分支、基线 commit、行号和「未实测」均按当时口径保留；当时主线是 `main`。当时建议的迁移已完成：三条 `dsh-mcp-client` 已挂进 `onefish-core` preset（commit `3e8de28`，2026-12-10），profile 顶层三条已删除，setup 脚本只清理旧残留。2026-12-16 又新增 `onefish-memory` preset（`ONEFISH_MCP_PROFILE=memory`；当时记录 8 个记忆工具，现行 5 个）。当前实现细节见 `docs/HANDOFF.md` 与 `package/onefish-core/README.md`。
 >
-> 与本篇调研直接相关的新事实：`tools.definitions(scope)` 省略 scope 只返回全局层，看不到 preset 作用域继承的工具；`onefish-memory` 的运行时 guard 必须传 `agent`（Agent 即 ScopeKey）。2026-12-17 实测 guard 摘 33 个、`memory-organize-2026-12-16` 会话的 `request/header` 只剩 8 个白名单工具。worker 的隔离仍由迁移后的 preset 作用域完成，`work-sessions.js` 的 `restrict` 只留作兜底。
+> **当前实现（2026-12-23，DSH 0.2.2-rc.3 + 0.3.x）**：下面正文的 `tools.definitions(...)` 和 0.2.2-rc.3 的行号是历史快照，不再作为现行接口依据。现行代码做双版本探测（注册时 `typeof ctx.tools?.definitions === 'function'`）：0.2 用 `definitions(scope)` + `register(definition, { when })`，0.3 用 `getAll(scope)` + 单参 `register(definition)`，并在 `agent/created`/`tools/change` 对所有 Agent 做 Agent-scope `restrict` 收工作工具。`onefish-memory` 现行白名单是 5 个（`persona_get`、`memory_day_read`、`memory_search`、`memory_list`、`memory_apply_ops`），不是正文 2026-12-17 观测时的 8 个；额外注册 `ctx.tools.guard` 执行期兜底。范围是默认 Native 根，PTC 暂不支持（`getAll(agent)` 只有 `run_code` 会显式告警）。仍零 `@deepseek-ai/*` 包依赖，不写 `engines.dsh`/peer。**0.3 Web 默认 profile 的 CUA 会给每个 Agent 以 Agent-owned scope 注册 `cua_run_code`，agent scope 的 `restrict` 摘不掉；memory 的 `getAll` 实测为 5 个白名单 + 该工具（guard 拒绝调用），详见 `docs/HANDOFF.md` 2026-12-23 节。** 实测结果见 `docs/HANDOFF.md` 与 `package/onefish-core/README.md`。
+>
+> 与本篇调研直接相关的旧事实（2026-12-17，0.2.2）：`tools.definitions(scope)` 省略 scope 只返回全局层，看不到 preset 作用域继承的工具；`onefish-memory` 的运行时 guard 当时必须传 `agent`（Agent 即 ScopeKey）。2026-12-17 实测 guard 摘 33 个、`memory-organize-2026-12-16` 会话的 `request/header` 只剩当时 8 个白名单工具（现行 5 个、0.3 用 `getAll(agent)`）。worker 的隔离仍由迁移后的 preset 作用域完成，`work-sessions.js` 的 MCP `restrict` 只留作兜底；0.3 的 8 个工作工具可见性另行用 `restrict` 收紧。
 
 要回答的问题：工作会话（`onefish-work`）现在只被 `tools.restrict({deny})` 摘掉 MCP 工具，MCP 侧仍留在 profile 顶层、仍会连、仍会往系统提示词里写东西。能不能把三个 `dsh-mcp-client` 从 profile 顶层挪进 `onefish-core` preset，让 worker 根本不连、也根本看不到？
 
@@ -25,7 +27,7 @@ app.asar\dsh\node_modules\@deepseek-ai\<package>\src\<file>.ts:行号
 - asar：`$env:USERPROFILE\AppData\Local\Programs\DeepSeek Harness\resources\app.asar`
 - 解包副本（行号一致，方便复核）：`$env:USERPROFILE\AppData\Local\Temp\asarprobe\extracted\dsh\node_modules\@deepseek-ai\`
 - 解包脚本：`$env:USERPROFILE\AppData\Local\Temp\asarprobe\asarprobe.mjs`（用法见 `docs/work-isolation-gaps.md` §0.1）
-- 运行时版本：0.2.2-rc.3（`runtime.json` 的 `desktopVersion`，与上一份调研一致）
+- 当时（2026-12-05 历史快照）的运行时版本：0.2.2-rc.3（`runtime.json` 的 `desktopVersion`，与上一份调研一致）
 
 每个包同时有 `src/*.ts` 和 `lib/*.js`。语义以 `src` 为准；本文行号默认指 `src`，个别地方补充 `lib`。
 
@@ -649,7 +651,7 @@ for (const line of text.split('\n')) {
 ## 9. 本次验证方式
 
 - 只读：没有改 `package/`、没有改 profile、没有重载、没有 commit/push、没有跑 `npm test`。
-- 源码：以 asar 内 0.2.2-rc.3 的 `src/*.ts` 为准，关键结论都落到 `文件:行号`；与 `lib` 产物抽查一致（如 `unwrapExports`、`tools.register`、`systemPrompt.section`）。
+- 源码：以 asar 内 0.2.2-rc.3 的 `src/*.ts` 为准，关键结论都落到 `文件:行号`；与 `lib` 产物抽查一致（如 `unwrapExports`、`tools.register`、`systemPrompt.section`）。上述为 2026-12-05 历史快照口径；2026-12-23 的现行双版本实现见顶部状态。
 - 运行时实证：解压 39 个会话日志的 `system/message` / `request/header`，看到 worker 提示词含 `## MCP resource servers`、工具表 0 个 `mcp__*`；core/standard 有工具与段落；`### MCP server:` 全为 0（三个 server 都不发 instructions）。
 - 文档旁证：DSH 自带的 `mcp-client` / `mcp-manager` / `mcp-resources` / `agent-preset-registry` README 与 `docs/subsystems/settings.zh.md`，都指向同一结论：scope 由挂载点决定，manager 只管全局。
 
