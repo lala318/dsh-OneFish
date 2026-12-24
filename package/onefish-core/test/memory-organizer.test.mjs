@@ -58,6 +58,22 @@ function isWorkText(text) {
   return /OneFish|abc123|commit|测试通过|Work ·/.test(String(text));
 }
 
+/** 检查是否含孤立 UTF-16 代理码元（合法 emoji 代理对不算）。 */
+function hasLoneSurrogate(text) {
+  const value = String(text ?? '');
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (i + 1 >= value.length || next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function defaultComplete(prompt) {
   const text = String(prompt);
   if (text.includes('【待分类消息】')) {
@@ -301,6 +317,32 @@ try {
     const prompt = buildMemoryOrganizerPrompt({ day: DAY1, manifest });
     assert.ok(prompt.includes('manifestItemId=topic:咖啡喜好｜entryIds=[mem_a, mem_a2]'));
     assert.ok(prompt.includes('msg:*` 是新消息项，entryIds 为空，不能拿来做改动旧条的依据'));
+  });
+
+  await test('清单提示词 Unicode 截断：entryLine(90) 按码点截断，不产生孤立代理码元', () => {
+    const boundary = `${'a'.repeat(89)}😀TAIL`;
+    const loneInput = 'prefix\ud83csuffix';
+    const manifest = {
+      day: DAY1,
+      runId: 'memory-run:2026-12-16:unicode',
+      inputFile: `state/memory-runs/${DAY1}.input.jsonl`,
+      items: [
+        {
+          id: 'related:mem_emoji90', type: 'related', strong: false, entryIds: ['mem_emoji90'],
+          entries: [{ id: 'mem_emoji90', tier: 'knowledge', status: 'active', text: boundary }],
+        },
+        {
+          id: 'related:mem_lone', type: 'related', strong: false, entryIds: ['mem_lone'],
+          entries: [{ id: 'mem_lone', tier: 'knowledge', status: 'active', text: loneInput }],
+        },
+      ],
+    };
+    const output = renderManifestForPrompt(manifest).join('\n');
+    assert.equal(hasLoneSurrogate(output), false, '提示词不能含孤立代理码元');
+    assert.equal(Buffer.from(output, 'utf8').toString('utf8'), output, 'UTF-8 往返不能出现替换字符');
+    assert.ok(output.includes(`${'a'.repeat(89)}😀…`), '第 90 个码点应保留完整 emoji 后再加省略号');
+    assert.ok(output.includes('prefix\uFFFDsuffix'), '输入里的孤立代理应被 well-formed 防御替换');
+    assert.ok(!output.includes(boundary), '超出 90 码点的 TAIL 应被截掉');
   });
 
   await test('memory_day_read 输入：只留日常、过滤注入、分页稳定', () => {

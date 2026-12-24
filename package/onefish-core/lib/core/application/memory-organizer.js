@@ -23,9 +23,35 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
+/** 先做 well-formed 防御：运行时支持 toWellFormed 就用，否则替换孤立代理码元。 */
+function wellFormedText(text) {
+  const value = String(text ?? '');
+  if (typeof value.toWellFormed === 'function') return value.toWellFormed();
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (Number.isInteger(next) && next >= 0xdc00 && next <= 0xdfff) {
+        out += value[i] + value[i + 1];
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
+/** 按码点截断，绝不切在 UTF-16 代理对中间；长度语义仍是最多 max 个码点 + …。 */
 function clip(text, max = 100) {
-  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return value.length > max ? `${value.slice(0, max)}…` : value;
+  const value = wellFormedText(text).replace(/\s+/g, ' ').trim();
+  const chars = Array.from(value);
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : value;
 }
 
 function entryLine(entry) {

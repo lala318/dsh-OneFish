@@ -49,9 +49,41 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
+/** 先做 well-formed 防御：运行时支持 toWellFormed 就用，否则替换孤立代理码元。 */
+function wellFormedText(text) {
+  const value = String(text ?? '');
+  if (typeof value.toWellFormed === 'function') return value.toWellFormed();
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (Number.isInteger(next) && next >= 0xdc00 && next <= 0xdfff) {
+        out += value[i] + value[i + 1];
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
+/** 按码点截断（不追加省略号），用于相似检索 query / 错误摘要等纯文本裁剪。 */
+function sliceCodePoints(value, max) {
+  const chars = Array.from(wellFormedText(value));
+  return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
+}
+
+/** 按码点截断，绝不切在 UTF-16 代理对中间；长度语义仍是最多 max 个码点 + …。 */
 function clip(text, max = 140) {
-  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return value.length > max ? `${value.slice(0, max)}…` : value;
+  const value = wellFormedText(text).replace(/\s+/g, ' ').trim();
+  const chars = Array.from(value);
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : value;
 }
 
 function hashText(text) {
@@ -143,7 +175,10 @@ export function createMemoryManifestService({
         entryIds: [],
       });
     }
-    const todayText = messages.map((message) => String(message?.text ?? '')).join('\n').slice(0, 4000);
+    const todayText = sliceCodePoints(
+      messages.map((message) => String(message?.text ?? '')).join('\n'),
+      4000,
+    );
 
     // ── 既有 topic 候选 ───────────────────────────────────────────
     const stableActive = activeNonSystem.filter((row) => isStableTopicCategory(row.topicCategory) && row.topic);
@@ -218,7 +253,7 @@ export function createMemoryManifestService({
         mergeSimilar(similar.candidates);
       } catch (error) {
         similarityDegraded = true;
-        if (!degradeReason) degradeReason = String(error?.message ?? error).slice(0, 160);
+        if (!degradeReason) degradeReason = sliceCodePoints(error?.message ?? error, 160);
       }
     };
     if (todayText.trim() && typeof memory.findSimilar === 'function') {
@@ -230,7 +265,7 @@ export function createMemoryManifestService({
       for (const message of messages) {
         const raw = String(message?.text ?? '').replace(/\s+/g, ' ').trim();
         if (!raw) continue;
-        const query = raw.slice(0, RELATED_MESSAGE_QUERY_MAX_CHARS);
+        const query = sliceCodePoints(raw, RELATED_MESSAGE_QUERY_MAX_CHARS);
         if (seenQuery.has(query)) continue;
         seenQuery.add(query);
         messageQueries.push(query);
@@ -405,7 +440,7 @@ export function createMemoryManifestService({
           }
         } catch (error) {
           similarityDegraded = true;
-          degradeReason = String(error?.message ?? error).slice(0, 160);
+          degradeReason = sliceCodePoints(error?.message ?? error, 160);
         }
       }
     }

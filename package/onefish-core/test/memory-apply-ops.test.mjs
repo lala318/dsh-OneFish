@@ -95,6 +95,22 @@ function addRaw(home, core, rows) {
   for (const row of rows) space.add(row);
 }
 
+/** 检查是否含孤立 UTF-16 代理码元（合法 emoji 代理对不算）。 */
+function hasLoneSurrogate(text) {
+  const value = String(text ?? '');
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (i + 1 >= value.length || next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 let passed = 0;
 async function test(name, fn) {
   await fn();
@@ -690,6 +706,62 @@ try {
     );
     assert.ok(!related.some((item) => item.entryIds.includes(topicRow.id)), '已在 topic 段的条目不能在 related 重复占位');
     assert.ok(findSimilarCalls.some((call) => call.text === messages[1].text), '应按单条消息做相似检索');
+  });
+
+  await test('清单/检索 Unicode 截断：160、80 与 query 均按码点裁剪，不产生孤立代理', async () => {
+    const manifestDay = '2026-12-23';
+    const fixedAt = new Date(2026, 11, 23, 12, 0, 0, 0).getTime();
+    const mkRow = (id, text, extra = {}) => ({
+      id, tier: 'active', status: 'active', kind: 'fact', topicCategory: 'other',
+      topic: '', topicRole: '', text, tags: [], importance: 3, halfLifeDays: 30,
+      lastConfirmedAt: fixedAt, updatedAt: fixedAt, reviewAt: '',
+      ...extra,
+    });
+    const topicText = `${'b'.repeat(159)}😀TAIL`;
+    const msgText = `${'c'.repeat(79)}😀TAIL`;
+    const queryText = `${'d'.repeat(599)}😀TAIL`;
+    const topicRow = mkRow('mem_emoji160', topicText, {
+      topicCategory: 'preference', topic: '表情', kind: 'preference',
+    });
+    const messages = [
+      { seq: 1, role: 'user', text: msgText },
+      { seq: 2, role: 'user', text: queryText },
+    ];
+    const seenQueries = [];
+    const memory = {
+      entries() { return [topicRow]; },
+      async findSimilar(text) {
+        seenQueries.push(String(text));
+        return { degraded: false, candidates: [] };
+      },
+    };
+    const runStore = {
+      readManifest() { return null; },
+      writeManifest() {},
+      writePending() {},
+      readPending() { return []; },
+    };
+    const service = createMemoryManifestService({
+      memory,
+      memoryDay: { all() { return messages; } },
+      runStore,
+      config: { memory: { manifestRelatedLimit: 30, manifestTopicLimit: 10, manifestDuplicateLimit: 20, reviewBatchLimit: 20 } },
+      now: () => fixedAt,
+    });
+    const manifest = await service.generate({ day: manifestDay, sourceHash: 'h-unicode' });
+    const topicItem = manifest.items.find((item) => item.type === 'topic');
+    assert.equal(topicItem.entries[0].text, `${'b'.repeat(159)}😀…`);
+    assert.equal(hasLoneSurrogate(topicItem.entries[0].text), false, '清单 compact text(160) 不能切出孤立代理');
+    const msgItem = manifest.items.find((item) => item.id === 'msg:1');
+    assert.equal(msgItem.text, `${'c'.repeat(79)}😀…`);
+    assert.equal(hasLoneSurrogate(msgItem.text), false, '清单 msg text(80) 不能切出孤立代理');
+    assert.ok(seenQueries.length >= 3, '整日 + 单条消息都应有相似检索 query');
+    assert.ok(seenQueries.includes(`${'d'.repeat(599)}😀`), '单条 query 按 600 码点裁剪应保留完整 emoji');
+    for (const query of seenQueries) {
+      assert.equal(hasLoneSurrogate(query), false, '相似检索 query 不能含孤立代理');
+      assert.equal(Buffer.from(query, 'utf8').toString('utf8'), query);
+    }
+    assert.equal(hasLoneSurrogate(JSON.stringify(manifest)), false, '整份清单 JSON 不应含孤立代理');
   });
 
   console.log(`✅ 记忆整理清单 + memory_apply_ops 测试通过（${passed} 项）`);
