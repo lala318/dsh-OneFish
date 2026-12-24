@@ -16,6 +16,7 @@ import { createDshMemoryOrganizer } from '../lib/core/adapters/dsh/memory-organi
 import {
   MEMORY_ORGANIZER_MAX_DELETES_PER_DAY,
   buildMemoryOrganizerPrompt,
+  renderManifestForPrompt,
 } from '../lib/core/application/memory-organizer.js';
 import { DAILY_HEADING, WORK_HEADING } from '../lib/core/application/day-summary.js';
 import { CONCLUSION_PROMPT_MARKER } from '../lib/core/application/work-conclusions.js';
@@ -243,7 +244,63 @@ try {
     assert.match(prompt, /简短小结/);
     assert.match(prompt, /manifestItemId/);
     assert.match(prompt, /rejected/);
+    assert.ok(prompt.includes('目标 id 必须落在所引用的 topic:/related:/duplicate: 等候选项的 entryIds 里'));
+    assert.ok(prompt.includes('msg:*` 是新消息项，entryIds 为空，不能拿来做改动旧条的依据'));
+    assert.ok(prompt.includes('`sourceRefs` 才写消息 seq'));
+    assert.ok(prompt.includes('应引用：xxx'));
     assert.throws(() => buildMemoryOrganizerPrompt({ day: 'bad' }), /day/);
+  });
+
+  await test('清单提示词：每个候选项展示 manifestItemId 与 entryIds 对应关系，msg:* 明确空 entryIds', () => {
+    const manifest = {
+      day: DAY1,
+      runId: 'memory-run:2026-12-16:test',
+      inputFile: `state/memory-runs/${DAY1}.input.jsonl`,
+      reviewBatch: { total: 1, truncated: false },
+      items: [
+        { id: 'msg:7', type: 'new-message', seq: 7, entryIds: [] },
+        {
+          id: 'topic:咖啡喜好', type: 'topic', topicCategory: 'preference', entryIds: ['mem_a', 'mem_a2'],
+          entries: [
+            { id: 'mem_a', tier: 'active', status: 'active', topicRole: 'current', topic: '咖啡喜好', text: '喜欢咖啡' },
+            { id: 'mem_a2', tier: 'active', status: 'active', topicRole: 'current', topic: '咖啡喜好', text: '也爱喝茶' },
+          ],
+        },
+        {
+          id: 'related:mem_b', type: 'related', strong: false, entryIds: ['mem_b'],
+          entries: [{ id: 'mem_b', tier: 'knowledge', status: 'active', text: '表情语义' }],
+        },
+        {
+          id: 'review:mem_c', type: 'review', strong: true, dueReasons: ['half-life'], entryIds: ['mem_c'],
+          entries: [{ id: 'mem_c', tier: 'active', status: 'active', topic: '待复审', text: '旧承诺' }],
+        },
+        {
+          id: 'conflict:咖啡喜好', type: 'conflict', strong: true, entryIds: ['mem_a', 'mem_a3'],
+          entries: [
+            { id: 'mem_a', tier: 'active', status: 'active', topic: '咖啡喜好', text: '喜欢咖啡' },
+            { id: 'mem_a3', tier: 'active', status: 'active', topic: '咖啡喜好', text: '咖啡喜好二版' },
+          ],
+        },
+        {
+          id: 'duplicate:mem_a+mem_b', type: 'duplicate', strong: false, similarity: 0.82,
+          entryIds: ['mem_a', 'mem_b'],
+          entries: [{ id: 'mem_a', text: '喜欢咖啡' }, { id: 'mem_b', text: '表情语义' }],
+        },
+      ],
+    };
+    const text = renderManifestForPrompt(manifest).join('\n');
+    assert.ok(text.includes('manifestItemId=msg:7｜entryIds=[]'));
+    assert.ok(text.includes('manifestItemId=topic:咖啡喜好｜entryIds=[mem_a, mem_a2]'));
+    assert.ok(text.includes('manifestItemId=related:mem_b｜entryIds=[mem_b]'));
+    assert.ok(text.includes('manifestItemId=review:mem_c｜entryIds=[mem_c]'));
+    assert.ok(text.includes('manifestItemId=conflict:咖啡喜好｜entryIds=[mem_a, mem_a3]'));
+    assert.ok(text.includes('manifestItemId=duplicate:mem_a+mem_b｜entryIds=[mem_a, mem_b]'));
+    assert.ok(text.includes('目标 id 必须落在所引用的 topic:/related:/duplicate: 等候选项的 entryIds 里'));
+    assert.ok(text.includes('msg:* 是今日新消息项，entryIds 为空，不能拿来做改动旧条的依据'));
+    assert.ok(text.includes('消息 seq 只写进 sourceRefs'));
+    const prompt = buildMemoryOrganizerPrompt({ day: DAY1, manifest });
+    assert.ok(prompt.includes('manifestItemId=topic:咖啡喜好｜entryIds=[mem_a, mem_a2]'));
+    assert.ok(prompt.includes('msg:*` 是新消息项，entryIds 为空，不能拿来做改动旧条的依据'));
   });
 
   await test('memory_day_read 输入：只留日常、过滤注入、分页稳定', () => {

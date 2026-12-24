@@ -35,8 +35,14 @@ function entryLine(entry) {
   return `${entry.id}[${entry.tier}/${entry.status}${role}${topic}] ${clip(entry.text, 90)}`;
 }
 
+function itemHeader(item) {
+  const entryIds = asArray(item?.entryIds).map(String);
+  return `manifestItemId=${item.id}｜entryIds=[${entryIds.length ? entryIds.join(', ') : '空'}]`;
+}
+
 /**
  * 把清单渲染成提示词里的紧凑文本（清单文件本体由 MCP 进程读取校验）。
+ * 每个候选项都显式标注可引用的 manifestItemId 与 entryIds 对应关系，避免模型拿 msg:* 去改旧条。
  * @param {object|null} manifest
  * @returns {string[]}
  */
@@ -48,9 +54,12 @@ export function renderManifestForPrompt(manifest = null) {
   const ofType = (type) => items.filter((item) => item.type === type);
   const lines = [];
   lines.push(`清单 runId：${manifest.runId || '(无)'}；清单文件：${manifest.inputFile ? `state/memory-runs/${manifest.day}.manifest.json` : '(见 state/memory-runs)'}`);
+  lines.push('- 引用规则（先读）：update / reinforce / supersede 等改动旧条时，目标 id 必须落在所引用的 topic:/related:/duplicate: 等候选项的 entryIds 里；msg:* 是今日新消息项，entryIds 为空，不能拿来做改动旧条的依据；消息 seq 只写进 sourceRefs，不写进 id/manifestItemId。');
   const messages = ofType('new-message');
   if (messages.length) {
-    lines.push(`- 今日新消息项（对应 input.jsonl 的 seq；用 memory_day_read 读原文）：${messages.map((item) => item.id).join('、')}`);
+    lines.push('- 今日新消息项（对应 input.jsonl 的 seq；用 memory_day_read 读原文；以下各项 entryIds 都是空的，只是新增正文/来源依据，不能当改动旧条的目标）：');
+    lines.push(`  - ${messages.map((item) => `manifestItemId=${item.id}｜entryIds=[]`).join('、')}`);
+    lines.push('  - 新增时 sourceRefs 用 {"day":"<逻辑日>","seq":<上面的 seq>}；msg:<seq> 的 seq 就是冒号后的数字。');
   } else {
     lines.push('- 今日新消息项：（清单里没有新消息项）');
   }
@@ -58,7 +67,7 @@ export function renderManifestForPrompt(manifest = null) {
   if (topics.length) {
     lines.push('- 既有 topic 候选（优先在既有槽位里 update / supersede；只有不同适用范围才 scoped+topicNote+reason）：');
     for (const item of topics) {
-      lines.push(`  - ${item.id}${item.topicCategory ? `（${item.topicCategory}）` : ''}：${asArray(item.entries).map(entryLine).join(' | ')}`);
+      lines.push(`  - ${itemHeader(item)}${item.topicCategory ? `（${item.topicCategory}）` : ''}：${asArray(item.entries).map(entryLine).join(' | ')}`);
     }
   } else {
     lines.push('- 既有 topic 候选：（无）');
@@ -67,7 +76,7 @@ export function renderManifestForPrompt(manifest = null) {
   if (related.length) {
     lines.push('- 相关旧条：');
     for (const item of related) {
-      lines.push(`  - ${item.id}${item.strong ? '（强）' : '（弱）'}：${asArray(item.entries).map(entryLine).join(' | ')}`);
+      lines.push(`  - ${itemHeader(item)}${item.strong ? '（强）' : '（弱）'}：${asArray(item.entries).map(entryLine).join(' | ')}`);
     }
   } else {
     lines.push('- 相关旧条：（无）');
@@ -77,7 +86,7 @@ export function renderManifestForPrompt(manifest = null) {
     lines.push(`- 到期复审项（按到期时间排序；本批 ${reviews.length}/${manifest.reviewBatch?.total ?? reviews.length}${manifest.reviewBatch?.truncated ? '，已截断' : ''}）：`);
     for (const item of reviews) {
       const due = asArray(item.dueReasons).join('+') || 'due';
-      lines.push(`  - ${item.id}（${due}${item.dueDate ? `，到期 ${item.dueDate}` : ''}）：${asArray(item.entries).map(entryLine).join(' | ')}`);
+      lines.push(`  - ${itemHeader(item)}（${due}${item.dueDate ? `，到期 ${item.dueDate}` : ''}）：${asArray(item.entries).map(entryLine).join(' | ')}`);
     }
   } else {
     lines.push('- 到期复审项：（无）');
@@ -86,7 +95,7 @@ export function renderManifestForPrompt(manifest = null) {
   if (conflicts.length) {
     lines.push('- 同 topic 多 active 冲突（强路径）：');
     for (const item of conflicts) {
-      lines.push(`  - ${item.id}：${asArray(item.entries).map(entryLine).join(' | ')}`);
+      lines.push(`  - ${itemHeader(item)}：${asArray(item.entries).map(entryLine).join(' | ')}`);
     }
   } else {
     lines.push('- 同 topic 多 active 冲突：无');
@@ -95,7 +104,7 @@ export function renderManifestForPrompt(manifest = null) {
   if (duplicates.length) {
     lines.push('- 近重复/合并候选（强/弱仅标类别，必须自己给关系判定，不能只看相似度）：');
     for (const item of duplicates) {
-      lines.push(`  - ${item.id}（${item.strong ? '强路径' : '弱路径'}，相似 ${Number(item.similarity || 0).toFixed(2)}）：${asArray(item.entries).map(entryLine).join(' ↔ ')}`);
+      lines.push(`  - ${itemHeader(item)}（${item.strong ? '强路径' : '弱路径'}，相似 ${Number(item.similarity || 0).toFixed(2)}）：${asArray(item.entries).map(entryLine).join(' ↔ ')}`);
     }
   } else {
     lines.push('- 近重复/合并候选：无');
@@ -123,8 +132,9 @@ export function buildMemoryOrganizerPrompt({ day, manifest = null } = {}) {
     '',
     '【怎么写入】',
     `- 唯一写工具是 ${tool('memory_apply_ops')}（另外三个只读工具：${tool('memory_search')} / ${tool('memory_list')} / ${tool('memory_day_read')}）。不再有 memory_add / memory_update / memory_supersede / memory_delete。`,
-    '- 一次提交一批 ops：{ day: "' + logicalDay + '", runId, batchId?, ops: [...] }。每个 op 必须带 `op`、`manifestItemId`（或 manifestItemIds，必须是本清单里的项）、`sourceRefs`、`reason`。目标 id 必须在所引用清单项的 entryIds 里。',
-    '- `sourceRefs`：今日日常消息用 `[{"day":"' + logicalDay + '","seq":消息seq}]`（seq 来自 memory_day_read）；复审等非对话来源用 `[{"day":"' + logicalDay + '","kind":"review"}]`。对话 seq 必须对得上今日消息，否则拒绝。',
+    '- 一次提交一批 ops：{ day: "' + logicalDay + '", runId, batchId?, ops: [...] }。每个 op 必须带 `op`、`manifestItemId`（或 manifestItemIds，必须是本清单里的项）、`sourceRefs`、`reason`。',
+    '- 引用规则（硬校验）：清单里每个候选项都标了 `manifestItemId=...｜entryIds=[...]`。update / reinforce / supersede / delete / renew / merge 的目标 id 必须落在所引用的 topic:/related:/duplicate: 等候选项的 entryIds 里；`msg:*` 是新消息项，entryIds 为空，不能拿来做改动旧条的依据，只能配合 `sourceRefs` 用于新增。被拒回执若写「应引用：xxx」，把 `manifestItemId` 换成该候选项后重交。',
+    '- `sourceRefs` 才写消息 seq：今日日常消息用 `[{"day":"' + logicalDay + '","seq":消息seq}]`（seq 来自 memory_day_read 或 msg:<seq> 的 seq，不是 op 的目标 id）；复审等非对话来源用 `[{"day":"' + logicalDay + '","kind":"review"}]`。对话 seq 必须对得上今日消息，否则拒绝。',
     '- 支持的 op：add / update / supersede / reinforce / merge / renew / dormant / archived / restore / activate / delete（soft delete）/ status。',
     '- 五类稳定事实（topicCategory = canon / preference / commitment / open_loop / decision）必须带 topic；同类已有 active 现行版时不能默认 add：改 update / supersede，或 scoped + topicNote + reason 并存。',
     '- 相似候选只是粗筛，不能只看相似度：add 与正文变更的 update / supersede 都必须给 `relation` / `relations`（{ candidateId, type:"entailment"|"contradiction"|"neutral", reason }）；只改元数据不触发相似门禁。蕴含/重复不新增，走 reinforce 或 merge；矛盾/极性反转走 update / supersede；中立/声明不同事实必须写 `relation.reason`。',

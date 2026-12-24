@@ -26,6 +26,19 @@ import {
 import { retentionOf } from '../domain/memory-score.js';
 
 const DAY = 86400000;
+/**
+ * related 检索/名额预算：
+ *   - findSimilar 单次内部按 topK 截断（默认约 8 条），整日长文还会稀释
+ *     「只在某条消息里出现」的语义（如贴纸/动作梗），因此整日查一次后再按单条消息
+ *     补查取并集（同 id 取最高相似度，来源合并为 hybrid）。
+ *   - 查询次数/长度封顶，最终 related 条数仍由 manifestRelatedLimit 封顶，不放大清单。
+ */
+const RELATED_MESSAGE_QUERY_LIMIT = 160;
+const RELATED_MESSAGE_QUERY_MAX_CHARS = 600;
+/** related 总上限内给无 topic 的 knowledge/非稳定类别候补留的弹性名额比例。 */
+const RELATED_ELASTIC_QUOTA_DIVISOR = 3;
+/** 近重复比对池上限（沿用原值：related + 到期 + 冲突 + topic 现行版）。 */
+const DUPLICATE_POOL_LIMIT = 40;
 
 function positiveInt(value, fallback) {
   const n = Number(value);
@@ -167,44 +180,101 @@ export function createMemoryManifestService({
       });
     }
 
-    // ── 相关旧条（今日消息相似 + 同 topic）────────────────────────
-    const relatedMap = new Map();
+    // ── 相关旧条（今日消息相似；已在 topic 段的条目不重复占额度）────
+    // 只在 topic 候选项里出现一次的旧条，不再塞回 related；related 只留真正由今日
+    // 消息相似检索召回的候选。整日查一次 + 按单条消息补查取并集，阈值配置不变。
+    const topicCoveredIds = new Set(sortedTopics.flatMap((group) => group.rows.map((row) => row.id)));
+    const semanticMap = new Map();
     let similarityDegraded = false;
     let degradeReason = '';
-    if (todayText.trim() && typeof memory.findSimilar === 'function') {
-      try {
-        const similar = await memory.findSimilar(todayText, { limit: Math.max(opts.manifestRelatedLimit * 2, 10) });
-        similarityDegraded = Boolean(similar.degraded);
-        degradeReason = similar.degradeReason || '';
-        for (const candidate of asArray(similar.candidates)) {
-          const row = byId.get(candidate.id);
-          if (!row) continue;
-          relatedMap.set(row.id, {
+    const mergeSimilar = (candidates) => {
+      for (const candidate of asArray(candidates)) {
+        const row = byId.get(candidate.id);
+        if (!row) continue;
+        const similarity = Number(candidate.similarity) || 0;
+        const source = String(candidate.source || 'similar');
+        const existing = semanticMap.get(row.id);
+        if (!existing) {
+          semanticMap.set(row.id, {
             row,
-            similarity: candidate.similarity,
-            source: candidate.source || 'similar',
+            similarity,
+            source,
             reason: '今日消息向量/词面相似候选',
           });
+          continue;
         }
+        if (similarity > existing.similarity) existing.similarity = similarity;
+        if (existing.source !== source) existing.source = 'hybrid';
+      }
+    };
+    const collectSimilar = async (query, limit) => {
+      if (!query || !query.trim() || typeof memory.findSimilar !== 'function') return;
+      try {
+        const similar = await memory.findSimilar(query, { limit });
+        if (similar.degraded) {
+          similarityDegraded = true;
+          if (!degradeReason) degradeReason = similar.degradeReason || '';
+        }
+        mergeSimilar(similar.candidates);
       } catch (error) {
         similarityDegraded = true;
-        degradeReason = String(error?.message ?? error).slice(0, 160);
+        if (!degradeReason) degradeReason = String(error?.message ?? error).slice(0, 160);
+      }
+    };
+    if (todayText.trim() && typeof memory.findSimilar === 'function') {
+      await collectSimilar(todayText, Math.max(opts.manifestRelatedLimit * 2, 10));
+      // 单条消息可能很短但指向明确（如动作/贴纸/专名）；整日拼接会把它稀释。
+      // findSimilar 单次候选有限，逐条补查取并集；重复文本只查一次，次数/长度封顶。
+      const messageQueries = [];
+      const seenQuery = new Set();
+      for (const message of messages) {
+        const raw = String(message?.text ?? '').replace(/\s+/g, ' ').trim();
+        if (!raw) continue;
+        const query = raw.slice(0, RELATED_MESSAGE_QUERY_MAX_CHARS);
+        if (seenQuery.has(query)) continue;
+        seenQuery.add(query);
+        messageQueries.push(query);
+      }
+      const queryCount = Math.min(messageQueries.length, RELATED_MESSAGE_QUERY_LIMIT);
+      const step = queryCount ? messageQueries.length / queryCount : 1;
+      for (let i = 0; i < queryCount; i += 1) {
+        const query = messageQueries[Math.min(messageQueries.length - 1, Math.floor(i * step))];
+        await collectSimilar(query, Math.max(opts.manifestRelatedLimit * 2, 10));
       }
     }
-    for (const group of sortedTopics) {
-      for (const row of group.rows) {
-        if (relatedMap.has(row.id)) continue;
-        relatedMap.set(row.id, { row, similarity: null, source: 'topic', reason: '同 topic 现行版' });
-      }
+    const statusRank = { active: 0, dormant: 1, archived: 2, superseded: 3 };
+    const compareRelated = (a, b) => (
+      (statusRank[a.row.status] ?? 9) - (statusRank[b.row.status] ?? 9)
+      || (Number(b.similarity) || 0) - (Number(a.similarity) || 0)
+      || String(a.row.id).localeCompare(String(b.row.id))
+    );
+    const semanticCandidates = [...semanticMap.values()]
+      .filter((item) => !topicCoveredIds.has(item.row.id))
+      .sort(compareRelated);
+    // 弹性名额：无 topic 的 knowledge 层（黑话/梗/表情语义）文本短、相似度天然偏低，
+    // 容易被高频专名/长叙事挤光。在 manifestRelatedLimit 总上限内先保底 knowledge
+    // 候选，名额有剩再给其它非 stable-topic 候补；未用满的名额照常还给全局排序。
+    const relatedLimit = opts.manifestRelatedLimit;
+    const elasticQuota = relatedLimit >= RELATED_ELASTIC_QUOTA_DIVISOR
+      ? Math.max(1, Math.floor(relatedLimit / RELATED_ELASTIC_QUOTA_DIVISOR))
+      : 0;
+    const elasticCandidates = [
+      ...semanticCandidates.filter((item) => item.row.tier === 'knowledge'),
+      ...semanticCandidates.filter((item) => (
+        item.row.tier !== 'knowledge'
+        && !isStableTopicCategory(item.row.topicCategory)
+        && !item.row.topic
+      )),
+    ];
+    const selectedRelated = new Map();
+    for (const item of elasticCandidates.slice(0, elasticQuota)) {
+      selectedRelated.set(item.row.id, item);
     }
-    const related = [...relatedMap.values()]
-      .sort((a, b) => (
-        ({ active: 0, dormant: 1, archived: 2, superseded: 3 }[a.row.status] ?? 9)
-        - ({ active: 0, dormant: 1, archived: 2, superseded: 3 }[b.row.status] ?? 9)
-        || (Number(b.similarity) || 0) - (Number(a.similarity) || 0)
-        || String(a.row.id).localeCompare(String(b.row.id))
-      ))
-      .slice(0, opts.manifestRelatedLimit);
+    for (const item of semanticCandidates) {
+      if (selectedRelated.size >= relatedLimit) break;
+      if (!selectedRelated.has(item.row.id)) selectedRelated.set(item.row.id, item);
+    }
+    const related = [...selectedRelated.values()].sort(compareRelated);
     for (const item of related) {
       items.push({
         id: `related:${item.row.id}`,
@@ -302,7 +372,15 @@ export function createMemoryManifestService({
     for (const item of related) if (item.row.status === 'active') poolMap.set(item.row.id, item.row);
     for (const item of dueIncluded) if (item.row.status === 'active') poolMap.set(item.row.id, item.row);
     for (const conflict of conflicts) for (const row of conflict.rows) poolMap.set(row.id, row);
-    const pool = [...poolMap.values()].slice(0, 40);
+    // related 不再重复 topic 段条目；显式把 topic 段的 active 现行版补进对照池，
+    // 否则同 topic/跨 topic 的近重复候选会因 related 改版消失。追加在 related/due/
+    // conflict 之后，池总上限不变，语义候选优先入池。
+    for (const group of sortedTopics) {
+      for (const row of group.rows) {
+        if (row.status === 'active') poolMap.set(row.id, row);
+      }
+    }
+    const pool = [...poolMap.values()].slice(0, DUPLICATE_POOL_LIMIT);
     for (let i = 0; i < pool.length; i += 1) {
       for (let j = i + 1; j < pool.length; j += 1) {
         const similarity = lexicalSimilarity(

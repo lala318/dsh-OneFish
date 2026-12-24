@@ -125,13 +125,36 @@ function normalizeManifestItemRefs(raw) {
   return out;
 }
 
-function suggestionFor(code, opName) {
+/** 目标 id 若其实落在同清单其它项的 entryIds 里，找出所有包含它的清单项 id。 */
+function targetHintsFor(manifestItems, targetIds) {
+  const items = asArray(manifestItems);
+  const wanted = [...new Set(asArray(targetIds).map((id) => String(id ?? '').trim()).filter(Boolean))];
+  const hints = [];
+  for (const targetId of wanted) {
+    const manifestItemIds = [];
+    for (const item of items) {
+      if (!isObject(item) || item.id === undefined || item.id === null) continue;
+      if (!asArray(item.entryIds).map(String).includes(targetId)) continue;
+      const itemId = String(item.id);
+      if (!manifestItemIds.includes(itemId)) manifestItemIds.push(itemId);
+    }
+    if (manifestItemIds.length) hints.push({ targetId, manifestItemIds });
+  }
+  return hints;
+}
+
+function suggestionFor(code, opName, details = {}) {
   switch (String(code || '')) {
     case 'manifest-item-required':
     case 'manifest-item-unknown':
       return '每个 op 必须引用当前清单里的 manifestItemId；从提示词/清单文件里复制清单项 id，不要编造。';
-    case 'manifest-target-mismatch':
-      return '目标 id 必须在所引用清单项的 entryIds 里；换引用对应清单项，或先通过合法 op 建立关联。';
+    case 'manifest-target-mismatch': {
+      const base = '目标 id 必须在所引用清单项的 entryIds 里；换引用对应清单项，或先通过合法 op 建立关联。';
+      const hints = asArray(details?.targetHints).filter((hint) => asArray(hint?.manifestItemIds).length);
+      if (!hints.length) return base;
+      const parts = hints.map((hint) => `应引用：${asArray(hint.manifestItemIds).join('、')}（目标 ${hint.targetId}）`);
+      return `${parts.join('；')}。${base}`;
+    }
     case 'manifest-run-mismatch':
       return '用当前清单的 runId 重新提交。';
     case 'source-refs-invalid':
@@ -224,6 +247,9 @@ export function createMemoryApplyService({
         code: attempt.code,
         candidates: attempt.candidates,
         suggestion: attempt.suggestion,
+        ...(asArray(attempt.suggestedManifestItemIds).length
+          ? { suggestedManifestItemIds: attempt.suggestedManifestItemIds }
+          : {}),
       }));
   }
 
@@ -356,9 +382,11 @@ export function createMemoryApplyService({
       info.resolutionKey = resolveKey(targetIds, itemIds, opName, raw);
       const missingTargets = targetIds.filter((targetId) => !allowedIds.has(targetId));
       if (missingTargets.length) {
+        const targetHints = targetHintsFor([...itemsById.values()], missingTargets);
+        const suggestedManifestItemIds = [...new Set(targetHints.flatMap((hint) => hint.manifestItemIds))];
         throw rejection(
           `目标 id 不在引用的清单项里：${missingTargets.join(', ')}（清单项：${itemIds.join(', ')}）`,
-          { code: 'manifest-target-mismatch' },
+          { code: 'manifest-target-mismatch', details: { targetHints, suggestedManifestItemIds } },
         );
       }
 
@@ -536,8 +564,12 @@ export function createMemoryApplyService({
       } catch (error) {
         const code = error?.code || 'op-rejected';
         const candidates = Array.isArray(error?.candidates) ? error.candidates : [];
+        const details = isObject(error?.details) ? error.details : {};
         const reason = String(error?.message ?? error);
-        const suggestion = suggestionFor(code, info.op);
+        const suggestion = suggestionFor(code, info.op, details);
+        const suggestedManifestItemIds = asArray(details.suggestedManifestItemIds)
+          .map((id) => String(id ?? '').trim())
+          .filter(Boolean);
         const item = {
           index,
           status: 'rejected',
@@ -548,6 +580,7 @@ export function createMemoryApplyService({
           code,
           candidates,
           suggestion,
+          ...(suggestedManifestItemIds.length ? { suggestedManifestItemIds } : {}),
         };
         results[index] = item;
         logger(`memory_apply_ops 拒绝 op#${index}（${item.op || '?'}）：${reason}`);
@@ -585,6 +618,7 @@ export function createMemoryApplyService({
           reason,
           candidates,
           suggestion,
+          ...(suggestedManifestItemIds.length ? { suggestedManifestItemIds } : {}),
           resolved: false,
         });
       }

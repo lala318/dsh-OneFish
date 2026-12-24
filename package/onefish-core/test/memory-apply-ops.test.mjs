@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCore } from '../lib/core/index.js';
 import { createMemoryStore } from '../lib/core/adapters/fs/memory-store.js';
+import { createMemoryManifestService } from '../lib/core/application/memory-manifest.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const DAY = '2026-12-18';
@@ -106,7 +107,7 @@ try {
     const home = tempHome();
     const clock = { value: T0 };
     writeInput(home, [
-      { seq: 1, role: 'user', text: '今天聊了主人喜欢咖啡，项目使用 Vue 做前端，今天在公园散步。' },
+      { seq: 1, role: 'user', text: '今天聊了主人喜欢咖啡，项目使用 Vue 做前端，今天在公园散步，还聊了摸鱼头的表情语义。' },
       { seq: 2, role: 'assistant', text: '记下了。' },
     ]);
     const core = makeCore(home, clock, {
@@ -128,6 +129,10 @@ try {
     const due1 = await add({ text: '到期条目一', tier: 'active', kind: 'fact', halfLifeDays: 1, topicCategory: 'other' });
     const due2 = await add({ text: '到期条目二', tier: 'active', kind: 'fact', halfLifeDays: 2, topicCategory: 'other' });
     const identity = await add({ text: '身份：我是 OneFish', tier: 'core', kind: 'fact', halfLifeDays: -1, topicCategory: 'canon', topic: '身份' });
+    // 非 stable-topic、无 topic 的 knowledge/other 旧条：不应被 topic 候选占满 related。
+    const sticker = await add({
+      text: '摸鱼头的表情语义', tier: 'knowledge', kind: 'sticker', halfLifeDays: 30, topicCategory: 'other',
+    });
     const system = await core.memory.add({
       id: `worklog:${DAY}`, text: '系统工作条目只读', tier: 'active', kind: 'fact',
       sourceRefs: [{ day: DAY, kind: 'worklog' }],
@@ -152,7 +157,18 @@ try {
     assert.ok(byId.get(`topic:咖啡喜好`)?.entryIds.includes('mem_dup_cafe'));
     assert.ok(byId.get('topic:身份')?.entryIds.includes(identity.id));
     assert.ok(byId.get('topic:取快递')?.entryIds.includes(open.id));
-    assert.ok(items.some((item) => item.type === 'related' && item.entryIds.includes(pref.id)), '相关旧条应含与今日消息相似的条目');
+
+    // 相关旧条：已在 topic 段的条目不重复进 related；无 topic 的非稳定类别旧条应能进 related。
+    const topicEntryIds = new Set(items.filter((item) => item.type === 'topic').flatMap((item) => item.entryIds));
+    const relatedItems = items.filter((item) => item.type === 'related');
+    const stickerRelated = relatedItems.find((item) => item.entryIds.includes(sticker.id));
+    assert.ok(stickerRelated, '无 topic 的 knowledge/other 语义相关旧条应出现在 related');
+    assert.equal(stickerRelated.strong, false);
+    assert.ok(!relatedItems.some((item) => item.entryIds.includes(pref.id)), '已在 topic 段的条目不应重复出现在 related');
+    assert.ok(
+      relatedItems.every((item) => item.entryIds.every((id) => !topicEntryIds.has(id))),
+      'related 与 topic 段不能有重复 entryIds',
+    );
 
     // 到期复审：按到期时间排序，上限 2；本批只含 open_loop(reviewAt) 与 halfLife=1，due2 被截断。
     const reviews = items.filter((item) => item.type === 'review');
@@ -372,6 +388,70 @@ try {
     assert.equal(finalPending[0].runId, manifest.runId);
   });
 
+  await test('回执：manifest-target-mismatch 指向应引用清单项；找不到包含项保持原提示；pending 保留字段', async () => {
+    const home = tempHome();
+    const clock = { value: T0 };
+    writeInput(home, [{ seq: 1, role: 'user', text: '今天聊了咖啡，也聊了摸鱼头的表情语义。' }]);
+    const core = makeCore(home, clock);
+    await core.memory.add({
+      text: '主人喜欢咖啡', tier: 'active', kind: 'preference', halfLifeDays: 30,
+      topicCategory: 'preference', topic: '咖啡喜好', sourceRefs: SRC,
+    });
+    const sticker = await core.memory.add({
+      text: '摸鱼头的表情语义', tier: 'knowledge', kind: 'sticker', halfLifeDays: 30,
+      topicCategory: 'other', sourceRefs: SRC,
+    });
+    const manifest = await core.memoryManifest.generate({ day: DAY, sourceHash: 'h-receipt-hints' });
+    core.memoryApply.begin({ day: DAY, runId: manifest.runId });
+    const expectedStickerRefs = manifest.items
+      .filter((item) => (item.entryIds || []).includes(sticker.id))
+      .map((item) => item.id);
+    assert.ok(expectedStickerRefs.includes(`related:${sticker.id}`), '回执应能指向含该非 topic 旧条的 related 项');
+    assert.ok(expectedStickerRefs.every((id) => id !== 'msg:1'));
+
+    const wrongRef = await core.memoryApply.apply({
+      day: DAY, runId: manifest.runId, batchId: 'wrong-ref', ops: [
+        {
+          op: 'update', id: sticker.id, manifestItemId: 'msg:1', text: '摸鱼头的表情语义（新）',
+          halfLifeDays: 30, sourceRefs: REVIEW, reason: '误引新消息项',
+        },
+        {
+          op: 'update', id: 'mem_not_in_manifest_anywhere', manifestItemId: 'msg:1',
+          text: '不存在于清单的旧条', halfLifeDays: 30, sourceRefs: REVIEW, reason: '没有包含项',
+        },
+      ],
+    });
+    assert.equal(wrongRef.rejected.length, 2, JSON.stringify(wrongRef));
+    const [stickerReject, missingReject] = wrongRef.rejected;
+    assert.equal(stickerReject.code, 'manifest-target-mismatch');
+    assert.ok(stickerReject.suggestion.includes(`应引用：${expectedStickerRefs.join('、')}`), stickerReject.suggestion);
+    assert.deepEqual(stickerReject.suggestedManifestItemIds, expectedStickerRefs);
+    assert.equal(missingReject.code, 'manifest-target-mismatch');
+    assert.ok(!missingReject.suggestion.includes('应引用：'), '无包含项时保持原提示，不编造应引用项');
+    assert.equal('suggestedManifestItemIds' in missingReject, false);
+
+    const finalized = core.memoryApply.finalize({ day: DAY });
+    assert.equal(finalized.pending, 2);
+    const pending = pendingRows(home);
+    const pendingSticker = pending.find((row) => row.attemptedOp?.id === sticker.id);
+    const pendingMissing = pending.find((row) => row.attemptedOp?.id === 'mem_not_in_manifest_anywhere');
+    assert.ok(pendingSticker && pendingMissing);
+    assert.ok(pendingSticker.suggestion.includes(`应引用：${expectedStickerRefs.join('、')}`));
+    assert.deepEqual(pendingSticker.suggestedManifestItemIds, expectedStickerRefs);
+    assert.ok(!pendingMissing.suggestion.includes('应引用：'));
+    assert.equal('suggestedManifestItemIds' in pendingMissing, false);
+
+    // 按回执改正 manifestItemId 后重交 → accepted，同目标拒绝从待裁消除。
+    const fixed = await core.memoryApply.apply({
+      day: DAY, runId: manifest.runId, batchId: 'fixed-ref', ops: [{
+        op: 'update', id: sticker.id, manifestItemId: `related:${sticker.id}`,
+        text: '摸鱼头的表情语义（新）', halfLifeDays: 30, sourceRefs: REVIEW, reason: '按回执改引正确清单项',
+      }],
+    });
+    assert.equal(fixed.accepted.length, 1, JSON.stringify(fixed.rejected));
+    assert.equal(core.memoryApply.pending(DAY).length, 1, '已修正的拒绝应消除，仅留无包含项的那条');
+  });
+
   await test('apply_ops：merge / dormant / archived / activate / renew，正文与旧版处置正确', async () => {
     const home = tempHome();
     const clock = { value: T0 };
@@ -541,6 +621,75 @@ try {
       assert.equal(replayDelete.accepted[0].idempotent, true);
       assert.equal(core.memory.get(coreEntry.id).deletedAt, null, '重复提交同一已成功 delete 不应再删');
     }
+  });
+
+  await test('清单：逐条消息检索并集 + knowledge 弹性名额，related 仍受上限约束', async () => {
+    const manifestDay = '2026-12-23';
+    const fixedAt = new Date(2026, 11, 23, 12, 0, 0, 0).getTime();
+    const mkRow = (id, text, extra = {}) => ({
+      id, tier: 'active', status: 'active', kind: 'fact', topicCategory: 'other',
+      topic: '', topicRole: '', text, tags: [], importance: 3, halfLifeDays: 30,
+      lastConfirmedAt: fixedAt, updatedAt: fixedAt, reviewAt: '',
+      ...extra,
+    });
+    const topicRow = mkRow('mem_topic_cafe', '主人喜欢咖啡', { topicCategory: 'preference', topic: '咖啡喜好', kind: 'preference' });
+    const competitors = Array.from({ length: 24 }, (_, index) => mkRow(`mem_comp_${index}`, `竞争者条目${index}`, { topicCategory: 'event' }));
+    const sticker = mkRow('mem_sticker_low', '表情语义：摸鱼头', {
+      tier: 'knowledge', kind: 'sticker', topicCategory: 'other',
+    });
+    const rows = [topicRow, ...competitors, sticker];
+    const messages = [
+      { seq: 1, role: 'user', text: '今天聊了咖啡。' },
+      { seq: 2, role: 'user', text: '没有，我在字面意思上的摸鱼' },
+    ];
+    const saved = { manifest: null };
+    const runStore = {
+      readManifest() { return saved.manifest; },
+      writeManifest(day, manifest) { saved.manifest = manifest; },
+      writePending() {},
+      readPending() { return []; },
+    };
+    const findSimilarCalls = [];
+    const memory = {
+      entries() { return rows; },
+      async findSimilar(text, { excludeIds = [] } = {}) {
+        findSimilarCalls.push({ text, excludeIds });
+        // 模拟 findSimilar 单次只回少量候选：
+        // 整日 query 只命中 topic 段条目 + 高相似竞争者，绝不含 sticker；
+        // 单条“摸鱼” query 才命中 sticker（低相似 knowledge/other 候选）。
+        if (String(text).includes('摸鱼')) {
+          return { degraded: false, candidates: [{ id: sticker.id, similarity: 0.6338, source: 'vector' }] };
+        }
+        if (String(text).includes('今天聊了咖啡') && !excludeIds.length) {
+          return {
+            degraded: false,
+            candidates: [
+              { id: topicRow.id, similarity: 0.93, source: 'vector' },
+              ...competitors.slice(0, 8).map((row, index) => ({ id: row.id, similarity: 0.9 - index * 0.01, source: 'vector' })),
+            ],
+          };
+        }
+        return { degraded: false, candidates: [] };
+      },
+    };
+    const service = createMemoryManifestService({
+      memory,
+      memoryDay: { all() { return messages; } },
+      runStore,
+      config: { memory: { manifestRelatedLimit: 8, manifestTopicLimit: 10, manifestDuplicateLimit: 20, reviewBatchLimit: 20 } },
+      now: () => fixedAt,
+    });
+    const manifest = await service.generate({ day: manifestDay, sourceHash: 'h-fake-related' });
+    const byId = new Map(manifest.items.map((item) => [item.id, item]));
+    assert.ok(byId.get('topic:咖啡喜好')?.entryIds.includes(topicRow.id));
+    const related = manifest.items.filter((item) => item.type === 'related');
+    assert.equal(related.length, 8, 'related 仍受 manifestRelatedLimit 上限约束');
+    assert.ok(
+      related.some((item) => item.id === `related:${sticker.id}`),
+      '整日 query 搜不到时，逐条消息 query 的并集 + knowledge 弹性名额应让低相似无 topic 旧条进入 related',
+    );
+    assert.ok(!related.some((item) => item.entryIds.includes(topicRow.id)), '已在 topic 段的条目不能在 related 重复占位');
+    assert.ok(findSimilarCalls.some((call) => call.text === messages[1].text), '应按单条消息做相似检索');
   });
 
   console.log(`✅ 记忆整理清单 + memory_apply_ops 测试通过（${passed} 项）`);
