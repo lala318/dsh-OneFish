@@ -104,13 +104,14 @@ npm run doctor -- --init   # 顺手补人格卡和 config.json
 | 概览 | 数据目录 / 人格 / 会话 / 记忆层级 / 已登记组件；没配好时顶部出现「一键初始化」 |
 | 人格 | 切换角色、新建角色；编辑并保存人格卡（下一轮生效），有未保存改动提示 |
 | 记忆 | 按内容/层级搜索、写入、软删除、手动跑一次维护 |
-| 配置 | 配置中心：按主题分组（基础与容量 / 开机包 / 每轮召回 / 写入与记忆 / 日终整理与质量 / 工作会话 / 向量模型）+ 搜索 + 组导航；覆盖 config.json 除 idleClock 7 项与动态 components 外的全部 120 个固定叶子。权重表与 work.models 档位可增删自定义键/档位（档位最多 8 个，空 effort 省略）；词表支持独立草稿、失焦后规范显示；保存一次提交改过的顶层段，逐项列出服务端 warnings，并区分即时生效与需重启 |
-| 空闲钟 | 启用、最小空闲、概率尺度/形状、冷却、检查间隔；预览 prompt、立即触发 |
+| 空闲钟 | 启用、最小空闲、概率尺度/形状、冷却、检查间隔；预览 prompt、立即触发；自己的草稿，保存即生效 |
+| 工作 | 独立承载 work 全量 14 项：8 个派工 / 会话参数 + work.models 档位（默认 quick/deep；provider/model/reasoningEffort 全部从 DSH 实时模型目录下拉选择，可增删自定义档位、最多 8 个，空 effort 省略；目录不可用时旧值标成「当前配置」保留、不退回文本输入）。自己的页头 / 草稿 / 保存 / 撤销 / 未保存提示，保存只提交 work 段，需重启插件生效 |
+| 配置 | 配置中心：6 个主题分组（基础与容量 / 开机包 / 每轮召回 / 写入与记忆 / 日终整理与质量 / 向量模型）+ 搜索 + 组导航；覆盖 config.json 的 106 个固定叶子（另 idleClock 7 项在「空闲钟」页签、work 14 项在「工作」页签，三处合计 127）。权重表可增删自定义键；词表支持独立草稿、失焦后规范显示；保存一次提交改过的顶层段，逐项列出服务端 warnings，区分即时生效与需重启 |
 | 会话 | 预览开机包、新建今日会话、按日期整理、让会话退役 |
 | 组件 | 已登记组件的状态 / 版本 / 能力 / 启动错误（只读，启停归 DSH 加载流程） |
 | 自检 | 环境检查清单 + 一键初始化结果 |
 
-配置写入 `<数据根>/config.json`。**保存后能立即生效的只有 `idleClock`**（它有自己的 configure，且只在「空闲钟」页签编辑），其余字段由各服务启动时快照，需要重启插件；保存结果会分开列出即时生效与需重启项。配置页覆盖除 `idleClock` 外的 120 个固定叶子；工作会话的 `work` 全量（含模型档位）也在「配置」→「工作会话」分组里。`components` 是动态组件配置、没有固定叶子，仍在「组件」页签只读展示，不在配置页硬造字段。
+配置写入 `<数据根>/config.json`。**保存后能立即生效的只有 `idleClock`**（它有自己的 configure，只在「空闲钟」页签编辑），其余字段由各服务启动时快照，需要重启插件；保存结果会分开列出即时生效与需重启项。配置页覆盖 106 个固定叶子；`work` 14 项由独立「工作」页签管理（含 `work.models` 下拉）；`components` 是动态组件配置、没有固定叶子，仍在「组件」页签只读展示，不在配置页硬造字段。三处固定配置：106（配置）+ 7（空闲钟）+ 14（工作）= 127。顶栏顺序：概览 / 人格 / 记忆 / 空闲钟 / 工作 / 配置 / 会话 / 组件 / 自检。
 
 > **token / 预算不在 core**：core 不计费、不记账（旧 SurfCore 那套 token 管理没有搬过来）。要按天限额度，那是宿主或组件侧的事，这里不假装有。
 
@@ -119,6 +120,7 @@ npm run doctor -- --init   # 顺手补人格卡和 config.json
 ```text
 GET  /dsh-onefish-core/api/config        # 当前配置 + 默认值 + liveKeys
 POST /dsh-onefish-core/api/config        # { config: {...} } 归一化落盘，返回 warnings
+GET  /dsh-onefish-core/api/work/model-catalog  # DSH 实时模型目录（provider → models → reasoning.efforts；不可用返回 unavailable + error）
 GET  /dsh-onefish-core/api/diagnostics   # 自检清单
 POST /dsh-onefish-core/api/bootstrap     # 一键初始化
 GET  /dsh-onefish-core/api/characters    # 角色列表 + 当前角色
@@ -287,7 +289,7 @@ OneFish 自己不写文件、不执行命令、不跑后台任务。需要落地
 
 `defaultCwd` 为空时用 `~/.dsh/OneFish-work`（不存在会创建）；`work_start` 的 `cwd` 可以覆盖。工作会话继承创建时的全局权限预设。
 
-> preset 改动只影响新会话；已存在的日会话保留原来的工具集。工作会话配置在设置页「配置」→「工作会话」分组（含 `work.models` 档位增删，最多 8 个；空 `reasoningEffort` 省略）；保存后需重启插件生效，只影响之后新建的工作会话。
+> preset 改动只影响新会话；已存在的日会话保留原来的工具集。工作会话配置在设置页独立「工作」页签（含 `work.models` 档位增删，最多 8 个；provider/model/reasoningEffort 只从 DSH 实时模型目录下拉选择，空 `reasoningEffort` 省略）；保存只提交 `work` 段，需重启插件生效，只影响之后新建的工作会话。
 
 ## 会话生命周期
 

@@ -232,6 +232,114 @@ function workLogTags(projectName, status, text) {
   return tags;
 }
 
+/**
+ * 读取 DSH 当前实际可用的模型目录（给设置页「工作」页的档位下拉用）。
+ *
+ * 形状对齐 DSH Models 设置页的 buildModelCatalog：listProviders → 每个 provider
+ * listModels → 每个 model resolveModelInfo；只有成功且非空的 provider 进 groups，
+ * 单个 provider 的临时异常收进 failures，不拖垮整页。
+ * DSH llm 服务不可用（没注入 / 缺方法 / listProviders 整体失败）时返回可辨认的
+ * { ok:false, unavailable:true, error }，不是空目录，也不抛 500。
+ */
+export async function readModelCatalog(service, { logger = () => {} } = {}) {
+  const unavailable = (error) => ({
+    ok: false,
+    unavailable: true,
+    error,
+    groups: [],
+    routableProviders: [],
+    failures: [],
+    providerCount: 0,
+    modelCount: 0,
+  });
+  if (!service) return unavailable('DSH llm 服务不可用：ctx.llm 不存在');
+  if (typeof service.listProviders !== 'function') return unavailable('DSH llm 服务不可用：缺少 listProviders');
+  if (typeof service.listModels !== 'function') return unavailable('DSH llm 服务不可用：缺少 listModels');
+  if (typeof service.resolveModelInfo !== 'function') {
+    return unavailable('DSH llm 服务不可用：缺少 resolveModelInfo，无法读取思考档位');
+  }
+
+  let rawProviders;
+  try {
+    rawProviders = await service.listProviders();
+  } catch (error) {
+    const message = String(error?.message ?? error);
+    logger(`读取模型 provider 列表失败：${message}`);
+    return unavailable(`读取 provider 列表失败：${message}`);
+  }
+  if (!Array.isArray(rawProviders)) return unavailable('读取 provider 列表失败：listProviders 返回值不是数组');
+
+  const providers = [];
+  const seenProviders = new Set();
+  for (const raw of rawProviders) {
+    const id = String(typeof raw === 'string' ? raw : raw?.id ?? '').trim();
+    if (!id || seenProviders.has(id)) continue;
+    seenProviders.add(id);
+    const name = String(typeof raw === 'string' ? raw : raw?.name ?? id).trim() || id;
+    providers.push({ id, name });
+  }
+
+  const groups = [];
+  const routableProviders = [];
+  const failures = [];
+  for (const provider of providers) {
+    try {
+      const rawModels = await service.listModels(provider.id);
+      if (!Array.isArray(rawModels)) throw new Error('listModels 返回值不是数组');
+      const models = [];
+      const seenModels = new Set();
+      for (const rawModel of rawModels) {
+        const id = String(typeof rawModel === 'string' ? rawModel : rawModel?.id ?? '').trim();
+        if (!id || seenModels.has(id)) continue;
+        seenModels.add(id);
+        const name = String(typeof rawModel === 'string' ? rawModel : rawModel?.name ?? id).trim() || id;
+        const info = await service.resolveModelInfo(provider.id, id);
+        const rawReasoning = info && typeof info === 'object' ? info.reasoning : null;
+        const efforts = [];
+        const seenEfforts = new Set();
+        if (rawReasoning && Array.isArray(rawReasoning.efforts)) {
+          for (const rawEffort of rawReasoning.efforts) {
+            const effortId = String(typeof rawEffort === 'string' ? rawEffort : rawEffort?.id ?? '').trim();
+            if (!effortId || seenEfforts.has(effortId)) continue;
+            seenEfforts.add(effortId);
+            const effortName = String(typeof rawEffort === 'string' ? rawEffort : rawEffort?.name ?? effortId).trim() || effortId;
+            const effort = { id: effortId, name: effortName };
+            if (typeof rawEffort?.description === 'string' && rawEffort.description.trim()) {
+              effort.description = rawEffort.description.trim();
+            }
+            efforts.push(effort);
+          }
+        }
+        const model = { id, name };
+        if (efforts.length > 0) {
+          const defaultEffort = String(rawReasoning?.defaultEffort ?? '').trim();
+          model.reasoning = { efforts, ...(defaultEffort ? { defaultEffort } : {}) };
+        }
+        models.push(model);
+      }
+      if (models.length > 0) {
+        groups.push({ id: provider.id, name: provider.name, models });
+        routableProviders.push(provider.id);
+      }
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      failures.push({ id: provider.id, name: provider.name, message });
+      logger(`读取模型目录失败 provider=${provider.id}：${message}`);
+    }
+  }
+
+  return {
+    ok: true,
+    unavailable: false,
+    groups,
+    routableProviders,
+    failures,
+    providerCount: groups.length,
+    modelCount: groups.reduce((total, group) => total + group.models.length, 0),
+    fetchedAt: Date.now(),
+  };
+}
+
 export function createWorkSessionTools({
   core,
   ctx,
@@ -1620,11 +1728,17 @@ export function createWorkSessionTools({
     };
   }
 
+  /** 设置页模型档位下拉的数据源：DSH ctx.llm 的实时目录（不读 config 猜测）。 */
+  async function modelCatalog() {
+    return readModelCatalog(llm(), { logger });
+  }
+
   return {
     register,
     handleEvent,
     definitions,
     stateFile: file,
+    modelCatalog,
     // 测试入口
     _internal: { readState, writeState, visibleFor, parseMessages, resolveModelRequest, modelLabel },
   };

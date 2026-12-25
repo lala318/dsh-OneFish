@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 设置页「有数据」渲染回归：把八个页签各渲染一次，确保真实数据形状下不抛异常。
+ * 设置页「有数据」渲染回归：把九个页签各渲染一次，确保真实数据形状下不抛异常。
  *
  * 做法：用一个极小的 React 替身，按 useState 的声明顺序注入假数据，
  * 然后切换 tab 值再渲染。这不能替代浏览器验收，但能挡住「某个页签一进就白屏」这类错误。
@@ -64,6 +64,24 @@ const config = normalizeConfig({
   recall: { topK: 3 },
 });
 const idle = { enabled: false, active: true, idleMs: 15 * 60000, firedToday: 0, config: config.idleClock };
+const workCatalog = {
+  ok: true,
+  unavailable: false,
+  groups: [
+    {
+      id: "opencode-go",
+      name: "OpenCode Go",
+      models: [
+        { id: "glm-5.3-flash", name: "GLM 5.3 Flash", reasoning: { efforts: [{ id: "low", name: "Low" }, { id: "max", name: "Max" }], defaultEffort: "low" } },
+        { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", reasoning: { efforts: [{ id: "max", name: "Max" }], defaultEffort: "max" } },
+      ],
+    },
+  ],
+  routableProviders: ["opencode-go"],
+  failures: [],
+  providerCount: 1,
+  modelCount: 2,
+};
 const sessions = {
   active: { sessionId: "s-1", bootPackAt: 1 },
   recent: [{ day: "2026-11-24", sessionId: "s-1", state: "active", archivePath: "x", consolidatedAt: 0 }],
@@ -83,7 +101,7 @@ const diagnostics = {
   summary: { pass: 1, warn: 1, fail: 1 },
 };
 
-// 与 client.js 里 useState 的声明顺序一一对应（当前共 36 个）。
+// 与 client.js 里 useState 的声明顺序一一对应（当前共 40 个）。
 function seedFor(tabName) {
   return {
     0: tabName,        // tab
@@ -121,7 +139,11 @@ function seedFor(tabName) {
     32: "",            // configSearch
     33: {},            // configListDrafts
     34: {},            // configMapNew
-    35: "",            // configModelName
+    35: config.work,   // workDraft
+    36: workCatalog,   // workCatalog
+    37: "",            // workModelName
+    38: [],            // workWarnings
+    39: config.idleClock, // idleDraft
   };
 }
 
@@ -154,8 +176,9 @@ const tabs = [
   ["overview", "概览"],
   ["persona", "人格"],
   ["memory", "记忆"],
-  ["config", "配置"],
   ["idle", "空闲钟"],
+  ["work", "工作"],
+  ["config", "配置"],
   ["session", "会话"],
   ["components", "组件"],
   ["diag", "自检"],
@@ -186,13 +209,24 @@ assert.ok(cfgText.includes("配置文件：C:/data/config.json"), "配置页应�
 assert.ok(cfgText.includes("基础与容量"), "配置页默认显示基础与容量分组");
 assert.ok(cfgText.includes("日切小时"), "配置页应显示基础字段");
 assert.ok(cfgText.includes("每轮召回") && cfgText.includes("开机包") && cfgText.includes("写入与记忆"), "配置页应有主题导航");
-assert.ok(cfgText.includes("日终整理与质量") && cfgText.includes("工作会话") && cfgText.includes("向量模型"), "配置页应列出全部主题入口");
+assert.ok(cfgText.includes("日终整理与质量") && cfgText.includes("向量模型"), "配置页应列出 6 个主题入口");
+assert.ok(!cfgText.includes("工作会话"), "工作已独立成顶层页签，配置页不再有工作会话分组");
+assert.ok(!cfgText.includes("work.models"), "配置页不应再出现 work.models");
 assert.ok(cfgText.includes("空闲钟") && cfgText.includes("components"), "配置页应说明空闲钟与 components 的归属");
+assert.ok(cfgText.includes("三处合计 127 项固定配置"), "配置页应说明 106 + 7 + 14 = 127 的覆盖关系");
 assert.ok(cfgText.includes("已与磁盘一致"), "未改动时应显示已与磁盘一致");
 assert.ok(!cfgText.includes("加载中"), "配置数据就绪时不应显示加载中");
 assert.ok(!cfgText.includes("recall.minScore"), "弃用键 recall.minScore 不应出现在配置页");
 
+const workText = flattenText(renderTab("work")).join(" ");
+assert.ok(workText.includes("工作会话"), "工作页应有独立页头");
+assert.ok(workText.includes("模型目录（DSH 实时）") && workText.includes("1 个提供方、2 个模型"), "工作页应显示模型目录来源");
+assert.ok(workText.includes("当前 2 / 8 个档位") && workText.includes("添加档位"), "工作页应渲染 work.models 档位编辑");
+assert.ok(workText.includes("保存工作配置") && workText.includes("已与磁盘一致"), "工作页应有独立保存/未保存状态");
+assert.ok(workText.includes("需重启插件"), "工作页应说明保存后需重启生效");
+assert.ok(!workText.includes("加载中"), "工作数据就绪时不应显示加载中");
+
 const memoryText = flattenText(renderTab("memory")).join(" ");
 assert.ok(memoryText.includes("一条核心记忆"), "记忆页应列出条目");
 
-console.log("✅ 设置页有数据渲染回归通过（8 个页签）");
+console.log("✅ 设置页有数据渲染回归通过（9 个页签）");

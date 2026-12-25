@@ -33,16 +33,17 @@ async function test(title, fn) {
 function createCtx() {
   const routes = new Map();
   const cleanups = [];
-  return {
+  const ctx = {
     routes,
     cleanups,
+    llm: null,
     webServer: {
       register({ kind, path: routePath, handler }) {
         routes.set(`${kind}:${routePath}`, handler);
         return () => {};
       },
     },
-    get() { return undefined; },
+    get(name) { return name === 'llm' ? (ctx.llm ?? undefined) : undefined; },
     provide() { return () => {}; },
     on() { return () => {}; },
     effect(fn) {
@@ -52,6 +53,7 @@ function createCtx() {
       } catch {}
     },
   };
+  return ctx;
 }
 
 /**
@@ -208,6 +210,77 @@ try {
     const res = await call(api, { method: 'POST', url: `${API}/config`, body: { config: 'nope' } });
     assert.equal(res.statusCode, 400);
     assert.equal(fs.readFileSync(configFile, 'utf8'), before);
+  });
+
+  await test('GET /work/model-catalog：真实 ctx.llm 形状全量 → groups/reasoning 原样返回', async () => {
+    ctx.llm = {
+      listProviders: () => [{ id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' }],
+      async listModels(providerId) {
+        return providerId === 'alpha'
+          ? [{ id: 'alpha-1', name: 'Alpha One' }, { id: 'alpha-2', name: 'Alpha Two' }]
+          : [{ id: 'beta-1', name: 'Beta One' }];
+      },
+      async resolveModelInfo(providerId, modelId) {
+        if (providerId === 'alpha' && modelId === 'alpha-1') {
+          return { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } };
+        }
+        if (providerId === 'beta') return { reasoning: { efforts: [{ id: 'max', name: 'Max' }], defaultEffort: 'max' } };
+        return {};
+      },
+    };
+    const res = await call(api, { url: `${API}/work/model-catalog` });
+    assert.equal(res.statusCode, 200);
+    const data = res.json;
+    assert.equal(data.ok, true);
+    assert.equal(data.unavailable, false);
+    assert.equal(data.providerCount, 2);
+    assert.equal(data.modelCount, 3);
+    assert.deepEqual(data.groups.map((group) => group.id), ['alpha', 'beta']);
+    assert.deepEqual(data.routableProviders, ['alpha', 'beta']);
+    assert.deepEqual(data.failures, []);
+    assert.deepEqual(data.groups[0].models[0].reasoning, {
+      efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+      defaultEffort: 'low',
+    });
+    assert.equal('reasoning' in data.groups[0].models[1], false, '不支持思考的模型不带 reasoning');
+  });
+
+  await test('GET /work/model-catalog：部分 provider 失败 → 成功的仍在 groups，失败的进 failures，不 500', async () => {
+    ctx.llm = {
+      listProviders: () => [{ id: 'alpha', name: 'Alpha' }, { id: 'broken', name: 'Broken' }],
+      async listModels(providerId) {
+        if (providerId === 'broken') throw new Error('list down');
+        return [{ id: 'm1', name: 'M1' }];
+      },
+      async resolveModelInfo() { return {}; },
+    };
+    const res = await call(api, { url: `${API}/work/model-catalog` });
+    assert.equal(res.statusCode, 200);
+    const data = res.json;
+    assert.equal(data.ok, true);
+    assert.equal(data.unavailable, false);
+    assert.deepEqual(data.groups.map((group) => group.id), ['alpha']);
+    assert.deepEqual(data.routableProviders, ['alpha']);
+    assert.deepEqual(data.failures, [{ id: 'broken', name: 'Broken', message: 'list down' }]);
+  });
+
+  await test('GET /work/model-catalog：llm 不可用 / 缺 listModels → 200 + unavailable + error，不假装空目录', async () => {
+    ctx.llm = { listProviders: () => [{ id: 'alpha', name: 'Alpha' }], resolveModelInfo: async () => ({}) };
+    let res = await call(api, { url: `${API}/work/model-catalog` });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json.ok, false);
+    assert.equal(res.json.unavailable, true);
+    assert.match(res.json.error, /缺少 listModels/);
+    assert.deepEqual(res.json.groups, []);
+    assert.deepEqual(res.json.failures, []);
+
+    ctx.llm = null;
+    res = await call(api, { url: `${API}/work/model-catalog` });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json.ok, false);
+    assert.equal(res.json.unavailable, true);
+    assert.match(res.json.error, /ctx\.llm/);
+    assert.deepEqual(res.json.groups, []);
   });
 
   await test('GET /diagnostics：关键检查项齐全，缺 sessionController 能报出来', async () => {

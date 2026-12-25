@@ -1,7 +1,7 @@
 /**
  * OneFish Core —— DSH 设置页客户端。
  *
- * 页面：概览 / 人格 / 记忆 / 配置 / 空闲钟 / 会话 / 自检。
+ * 页面：概览 / 人格 / 记忆 / 空闲钟 / 工作 / 配置 / 会话 / 组件 / 自检。
  * 用 DSH 提供的 React，由 settings.section slot 注入；所有数据走本机回环 API。
  *
  * 约定：
@@ -267,7 +267,7 @@ window.__ModuleLoader__.load({
       F.int("work.resultMaxChars", "默认结果返回字数", 1200, 200, 4000, 100, "完成通知、work_status 等返回助手输出时的默认截断字数；完整输出仍会落盘。", { unit: "字" }),
       F.int("work.waitMaxMs", "work_status 最长等待", 90000, 5000, 90000, 1000, "work_status 传入 waitMs 时允许等待的上限（实际等待取 min(请求值, 此值)）。", { unit: "毫秒" }),
       F.bool("work.notifyOwner", "完成后通知主人", true, "工作会话一个 turn 结束后，把结果摘要 followup 通知当前日会话；关掉后不主动通知。"),
-      F.str("work.defaultModel", "默认模型", "", "work_start 未指定模型时使用的兜底：一般填 work.models 里的档位名（quick / deep）；留空跟随全局默认模型。填非档位名会按精确模型 id 处理，需要同时提供 provider。", { placeholder: "留空 = 跟随全局默认模型", wide: true }),
+      F.str("work.defaultModel", "默认模型", "", "work_start 未指定模型时使用的兜底：从当前 work.models 的档位名（quick / deep 等）里选；留空跟随全局默认模型。选非档位名会按精确模型 id 处理，需要同时提供 provider。", { placeholder: "留空 = 跟随全局默认模型", wide: true }),
       // 向量模型
       F.str("embedding.runtimeDir", "向量运行时目录", "", "ONNX 嵌入运行时目录；留空按 DSH 缓存目录等默认位置查找（首选 ~/.dsh/cache/onefish/runtime/onnx-embed）。", { placeholder: "留空 = 默认缓存目录", wide: true }),
       F.str("embedding.modelDir", "向量模型目录", "", "嵌入模型目录（含 model.onnx / vocab.txt / tokenizer_config.json）；留空使用运行时目录下的 model。", { placeholder: "留空 = <运行时目录>/model", wide: true }),
@@ -350,9 +350,9 @@ window.__ModuleLoader__.load({
     })));
 
     const WORK_MODEL_PROPS = [
-      { prop: "provider", label: "提供方 Provider", hint: "模型提供方 id，必填；例如 opencode-go。", placeholder: "opencode-go" },
-      { prop: "model", label: "模型 Model", hint: "模型 id，必填；例如 glm-5.3-flash。", placeholder: "glm-5.3-flash" },
-      { prop: "reasoningEffort", label: "思考档位 reasoningEffort", hint: "可选，例如 low / high / max；留空时配置里不写 reasoningEffort。", placeholder: "留空 = 不指定" },
+      { prop: "provider", label: "提供方 Provider", hint: "从 DSH 当前实际可用的提供方里下拉选择；旧配置值不在目录时会标为「当前配置」，不会自动改值或丢失。" },
+      { prop: "model", label: "模型 Model", hint: "下拉选项来自所选提供方在 DSH 目录里的模型；改提供方后，不在新提供方目录里的模型会清空待选（同 id 存在则保留）。" },
+      { prop: "reasoningEffort", label: "思考档位 reasoningEffort", hint: "可选；选项来自该模型在 DSH 目录里的思考档位。选「不指定」时配置里省略 reasoningEffort。" },
     ];
     const WORK_MODEL_DEFAULT_TIERS = [
       { name: "quick", provider: "opencode-go", model: "glm-5.3-flash", reasoningEffort: "low" },
@@ -361,7 +361,7 @@ window.__ModuleLoader__.load({
     const CONFIG_WORK_MODELS = {
       path: "work.models",
       title: "模型档位（work.models）",
-      desc: "work_start 的 model 按档位名取一组 { provider, model, reasoningEffort }。每个档位 provider 与 model 必填，reasoningEffort 可空（空则省略该项，不写进配置）。最多 8 个档位；可新增自定义档位、删除不再用的档位。",
+      desc: "work_start 的 model 按档位名取一组 { provider, model, reasoningEffort }。三项都从 DSH 当前实际可用的模型目录下拉选择；reasoningEffort 选「不指定」时省略该项。最多 8 个档位；可新增自定义档位、删除不再用的档位。旧配置里已下架的值会标注为「当前配置」，不会自动改值。",
       max: 8,
       props: WORK_MODEL_PROPS,
       defaultTiers: WORK_MODEL_DEFAULT_TIERS,
@@ -431,15 +431,6 @@ window.__ModuleLoader__.load({
         ],
       },
       {
-        id: "work",
-        title: "工作会话",
-        desc: "OneFish 通过 work_* 工具把需要动手的任务交给独立工作会话；这里配置派工、通知与模型档位。",
-        sections: [
-          { id: "work-main", title: "派工与会话", desc: "控制工作会话的启用、预设、目录、并行数、结果长度、等待上限、通知与默认模型。", fields: ["work.enabled", "work.preset", "work.defaultCwd", "work.maxActive", "work.resultMaxChars", "work.waitMaxMs", "work.notifyOwner", "work.defaultModel"] },
-          { id: "work-models", title: "模型档位（work.models）", desc: CONFIG_WORK_MODELS.desc, fields: [], models: true },
-        ],
-      },
-      {
         id: "embedding",
         title: "向量模型",
         desc: "本地 ONNX 嵌入模型与运行时缓存目录；留空使用默认路径。",
@@ -450,16 +441,36 @@ window.__ModuleLoader__.load({
     ];
     const CONFIG_GROUP_BY_ID = Object.fromEntries(CONFIG_GROUPS.map((group) => [group.id, group]));
 
+    // 工作页（独立顶层页签）承载 work 全量：8 个派工/会话参数 + work.models 默认 quick/deep 的 6 个属性。
+    const WORK_PAGE_SECTIONS = [
+      {
+        id: "work-main",
+        title: "派工与会话",
+        desc: "控制工作会话的启用、预设、目录、并行数、结果长度、等待上限、通知与默认模型。",
+        fields: ["work.enabled", "work.preset", "work.defaultCwd", "work.maxActive", "work.resultMaxChars", "work.waitMaxMs", "work.notifyOwner", "work.defaultModel"],
+      },
+      {
+        id: "work-models",
+        title: "模型档位（work.models）",
+        desc: CONFIG_WORK_MODELS.desc,
+        fields: [],
+        models: true,
+      },
+    ];
+    const WORK_FIELDS = CONFIG_FIELDS.filter((field) => field.path.startsWith("work."));
+
     function configGroupStaticCount(group) {
       let count = 0;
       for (const section of group.sections || []) {
         count += (section.fields || []).length;
         for (const mapPath of section.maps || []) count += (CONFIG_MAP_BY_PATH[mapPath]?.keys.length || 0);
-        if (section.models) count += WORK_MODEL_DEFAULT_TIERS.length * WORK_MODEL_PROPS.length;
       }
       return count;
     }
     const CONFIG_GROUP_COUNTS = Object.fromEntries(CONFIG_GROUPS.map((group) => [group.id, configGroupStaticCount(group)]));
+    const CONFIG_CENTER_FIELD_COUNT = Object.values(CONFIG_GROUP_COUNTS).reduce((sum, count) => sum + count, 0);
+    const WORK_FIELD_COUNT = WORK_FIELDS.length;
+    const IDLE_FIELD_COUNT = 7;
 
     // 服务端 applied.live / applied.restart 返回的是顶层 key，这里换成中文。
     const CONFIG_TOP_LEVEL_LABELS = {
@@ -616,15 +627,253 @@ window.__ModuleLoader__.load({
       return def;
     }
 
+    // ── 独立草稿与工作模型目录纯函数 ───────────────────────────────
+    const CONFIG_CENTER_IGNORED_KEYS = new Set(["work", "idleClock"]);
+
+    /** 配置中心只拥有非 work / 非 idleClock 的段；保存时只提交这些真正变化的顶层段。 */
+    function buildConfigCenterPatch(saved, draft) {
+      const before = isPlainObject(saved) ? saved : {};
+      const after = isPlainObject(draft) ? draft : {};
+      const patch = {};
+      const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+      for (const key of keys) {
+        if (CONFIG_CENTER_IGNORED_KEYS.has(key)) continue;
+        if (!deepEqual(before[key], after[key])) patch[key] = after[key];
+      }
+      return patch;
+    }
+
+    function isConfigCenterDirty(saved, draft) {
+      return Object.keys(buildConfigCenterPatch(saved, draft)).length > 0;
+    }
+
+    function isWorkDirty(savedConfig, workDraft) {
+      const savedWork = isPlainObject(savedConfig?.work) ? savedConfig.work : {};
+      return !deepEqual(savedWork, isPlainObject(workDraft) ? workDraft : {});
+    }
+
+    function workCatalogEfforts(model) {
+      const raw = isPlainObject(model?.reasoning) && Array.isArray(model.reasoning.efforts) ? model.reasoning.efforts : [];
+      const out = [];
+      const seen = new Set();
+      for (const item of raw) {
+        const source = typeof item === "string" ? { id: item, name: item } : item;
+        const id = String(source?.id ?? "").trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+          id,
+          name: String(source?.name ?? id).trim() || id,
+          description: typeof source?.description === "string" ? source.description : "",
+        });
+      }
+      return out;
+    }
+
+    /** 把 GET /work/model-catalog 的结果整理成 UI 用的安全结构；null 表示尚未读取。 */
+    function workCatalogInfo(catalog) {
+      if (!isPlainObject(catalog)) {
+        return { loaded: false, unavailable: true, error: "模型目录尚未加载", groups: [], failures: [], providerCount: 0, modelCount: 0 };
+      }
+      const unavailable = catalog.unavailable === true || catalog.ok === false;
+      const groups = [];
+      if (!unavailable) {
+        const seenGroups = new Set();
+        for (const rawGroup of Array.isArray(catalog.groups) ? catalog.groups : []) {
+          if (!isPlainObject(rawGroup)) continue;
+          const id = String(rawGroup.id ?? "").trim();
+          if (!id || seenGroups.has(id)) continue;
+          const models = [];
+          const seenModels = new Set();
+          for (const rawModel of Array.isArray(rawGroup.models) ? rawGroup.models : []) {
+            if (!isPlainObject(rawModel)) continue;
+            const modelId = String(rawModel.id ?? "").trim();
+            if (!modelId || seenModels.has(modelId)) continue;
+            seenModels.add(modelId);
+            const model = { id: modelId, name: String(rawModel.name ?? modelId).trim() || modelId };
+            const efforts = workCatalogEfforts(rawModel);
+            if (efforts.length > 0) {
+              const defaultEffort = String(rawModel.reasoning?.defaultEffort ?? "").trim();
+              model.reasoning = { efforts, ...(defaultEffort ? { defaultEffort } : {}) };
+            }
+            models.push(model);
+          }
+          if (models.length > 0) {
+            groups.push({ id, name: String(rawGroup.name ?? id).trim() || id, models });
+            seenGroups.add(id);
+          }
+        }
+      }
+      const failures = (Array.isArray(catalog.failures) ? catalog.failures : []).filter(isPlainObject).map((failure) => ({
+        id: String(failure.id ?? ""),
+        name: String(failure.name ?? failure.id ?? ""),
+        message: String(failure.message ?? ""),
+      }));
+      return {
+        loaded: true,
+        unavailable,
+        error: unavailable ? String(catalog.error || "DSH 模型目录不可用") : "",
+        groups,
+        failures,
+        providerCount: groups.length,
+        modelCount: groups.reduce((sum, group) => sum + group.models.length, 0),
+      };
+    }
+
+    function workCatalogUsable(catalog) {
+      const info = workCatalogInfo(catalog);
+      return !info.unavailable && info.groups.length > 0;
+    }
+
+    function workLegacyProviderLabel(info, provider) {
+      if (info.unavailable) return `当前配置：${provider}（DSH 模型目录不可用）`;
+      if (info.failures.some((failure) => failure.id === provider || failure.name === provider)) {
+        return `当前配置：${provider}（该 provider 当前不可用）`;
+      }
+      return `当前配置：${provider}（不在 DSH 目录）`;
+    }
+
+    function workLegacyModelLabel(info, provider, model) {
+      if (info.unavailable) return `当前配置：${model}（DSH 模型目录不可用）`;
+      if (info.groups.some((group) => group.id === provider)) return `当前配置：${model}（不在该 provider 的 DSH 目录）`;
+      if (info.failures.some((failure) => failure.id === provider || failure.name === provider)) {
+        return `当前配置：${model}（该 provider 当前不可用）`;
+      }
+      return `当前配置：${model}（不在 DSH 目录）`;
+    }
+
+    function workLegacyEffortLabel(info, effort) {
+      if (info.unavailable) return `当前配置：${effort}（DSH 模型目录不可用）`;
+      return `当前配置：${effort}（不在 DSH 当前目录的思考档位中）`;
+    }
+
+    /**
+     * 下拉级联：改 provider 时 model 能保留同 id 就保留，否则清空待选；effort 不在新模型支持列表就删掉。
+     * 改 model 时同理校验 effort。空 effort 直接删除 key（与 normalizeWorkModels 的口径一致）。
+     */
+    function changeWorkTierSelection(models, name, prop, nextValue, catalog) {
+      const current = isPlainObject(models) ? models : {};
+      if (!Object.prototype.hasOwnProperty.call(current, name)) return current;
+      if (prop !== "provider" && prop !== "model" && prop !== "reasoningEffort") return current;
+      const entry = { ...(isPlainObject(current[name]) ? current[name] : {}) };
+      const info = workCatalogInfo(catalog);
+      const value = String(nextValue ?? "").trim();
+      if (prop === "provider") {
+        entry.provider = value;
+        const group = info.groups.find((item) => item.id === value);
+        const modelDef = group ? group.models.find((item) => item.id === String(entry.model ?? "")) : null;
+        if (!modelDef) {
+          entry.model = "";
+          delete entry.reasoningEffort;
+        } else {
+          const effortIds = workCatalogEfforts(modelDef).map((item) => item.id);
+          if (!entry.reasoningEffort || !effortIds.includes(String(entry.reasoningEffort))) delete entry.reasoningEffort;
+        }
+      } else if (prop === "model") {
+        entry.model = value;
+        const group = info.groups.find((item) => item.id === String(entry.provider ?? ""));
+        const modelDef = group ? group.models.find((item) => item.id === value) : null;
+        const effortIds = modelDef ? workCatalogEfforts(modelDef).map((item) => item.id) : [];
+        if (!entry.reasoningEffort || !effortIds.includes(String(entry.reasoningEffort))) delete entry.reasoningEffort;
+      } else if (value === "") {
+        delete entry.reasoningEffort;
+      } else {
+        entry.reasoningEffort = value;
+      }
+      return { ...current, [name]: entry };
+    }
+
+    /**
+     * 保存前校验可保存档位：provider + model 必须选全，且都在 DSH 目录（或模型不支持思考时 effort 为空）。
+     * 兼容兜底：某个档位保持与已保存配置完全相同的旧 provider/model/effort 时允许保留（目录下架/临时失败
+     * 不硬拒保存）；目录不可用时只能保留旧值或清空 effort，不能新增未校验的值。
+     */
+    function workModelSelectionIssues(models, savedModels, catalog) {
+      const issues = [];
+      const current = isPlainObject(models) ? models : {};
+      const saved = isPlainObject(savedModels) ? savedModels : {};
+      const info = workCatalogInfo(catalog);
+      for (const [name, rawEntry] of Object.entries(current)) {
+        const entry = isPlainObject(rawEntry) ? rawEntry : {};
+        const provider = String(entry.provider ?? "").trim();
+        const model = String(entry.model ?? "").trim();
+        const effort = String(entry.reasoningEffort ?? "").trim();
+        const savedRaw = saved[name];
+        const savedEntry = isPlainObject(savedRaw) ? savedRaw : null;
+        const sameSavedModel = Boolean(savedEntry)
+          && String(savedEntry.provider ?? "").trim() === provider
+          && String(savedEntry.model ?? "").trim() === model;
+        const sameSavedEffort = sameSavedModel && String(savedEntry?.reasoningEffort ?? "").trim() === effort;
+        if (!provider || !model) {
+          issues.push(`档位 ${name} 还没有选全提供方和模型`);
+          continue;
+        }
+        if (info.unavailable) {
+          if (!sameSavedModel) issues.push(`档位 ${name} 在模型目录不可用时不能选择目录外的模型`);
+          else if (effort && !sameSavedEffort) issues.push(`档位 ${name} 的思考档位 ${effort} 在模型目录不可用时无法校验`);
+          continue;
+        }
+        const group = info.groups.find((item) => item.id === provider);
+        if (!group) {
+          if (!sameSavedModel) issues.push(`档位 ${name} 的提供方 ${provider} 不在 DSH 目录中`);
+          else if (effort && !sameSavedEffort) issues.push(`档位 ${name} 的思考档位 ${effort} 无法在 DSH 目录中校验`);
+          continue;
+        }
+        const modelDef = group.models.find((item) => item.id === model);
+        if (!modelDef) {
+          if (!sameSavedModel) issues.push(`档位 ${name} 的模型 ${model} 不在提供方 ${provider} 的 DSH 目录中`);
+          else if (effort && !sameSavedEffort) issues.push(`档位 ${name} 的思考档位 ${effort} 无法在 DSH 目录中校验`);
+          continue;
+        }
+        if (effort) {
+          const effortIds = workCatalogEfforts(modelDef).map((item) => item.id);
+          if (!effortIds.includes(effort) && !sameSavedEffort) {
+            issues.push(`档位 ${name} 的思考档位 ${effort} 不被模型 ${model} 支持`);
+          }
+        }
+      }
+      return issues;
+    }
+
+    function workDefaultModelIssue(workDraft) {
+      const value = String(workDraft?.defaultModel ?? "").trim();
+      if (!value) return "";
+      const models = isPlainObject(workDraft?.models) ? workDraft.models : {};
+      if (Object.prototype.hasOwnProperty.call(models, value)) return "";
+      return `默认模型指向「${value}」，但当前 work.models 里没有这个档位；保存会保留原值，work_start 用到它时可能报错。`;
+    }
+
     const CFG_STYLE = {
       field: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", minWidth: 0 },
       code: { fontSize: "10.5px", color: "var(--dsw-alias-label-tertiary)", fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace", wordBreak: "break-all" },
       hint: { color: "var(--dsw-alias-label-tertiary)", fontSize: "11px", lineHeight: "16px", wordBreak: "break-word" },
     };
 
+    /** 服务端修正告警卡：配置页与工作页共用，带中文标签、路径、原值与实际值。 */
+    function renderConfigWarningsCard(warnings, position) {
+      if (!Array.isArray(warnings) || warnings.length === 0) return null;
+      return h("div", { style: { ...C.card, borderColor: "#c98a1b", background: "rgba(201,138,27,.06)", marginBottom: "10px" }, "data-config-warnings": position },
+        h("div", { style: { fontWeight: 600, fontSize: "12.5px", marginBottom: "4px" } }, `保存结果：服务端修正了 ${warnings.length} 项`),
+        h("div", { style: { ...CFG_STYLE.hint, marginBottom: "6px" } },
+          "下面这些值没有按你填的原样保存，已按服务端归一化结果写回；配置文件里的值以返回结果为准。"),
+        h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+          warnings.map((item, index) => {
+            if (typeof item === "string") return h("div", { key: `${position}:${index}`, style: C.warn }, item);
+            const pathText = String(item?.path ?? "");
+            const label = configPathLabel(pathText);
+            const reason = item?.reason ? `；${item.reason}` : "";
+            return h("div", { key: `${position}:${pathText}:${index}`, style: { fontSize: "12px", lineHeight: "18px", wordBreak: "break-word" }, "data-warning-path": pathText },
+              h("div", null,
+                h("span", { style: { fontWeight: 600 } }, label),
+                h("code", { style: { ...CFG_STYLE.code, marginLeft: "6px" } }, pathText)),
+              h("div", { style: { color: "#c98a1b" } },
+                `填 ${formatWarningValue(item?.requested)} → 实际 ${formatWarningValue(item?.applied)}${reason}`));
+          })));
+    }
+
     /**
      * 纯函数视图：配置中心。主组件只负责状态与 API，测试可以直接传 view 渲染每个分组。
-     * view = { draft, saved, file, busy, warnings, activeGroup, search, listDrafts, mapNew, modelName, handlers }
+     * view = { draft, saved, file, busy, warnings, activeGroup, search, listDrafts, mapNew, handlers }
      */
     function buildConfigPage(view = {}) {
       const v = isPlainObject(view) ? view : {};
@@ -637,24 +886,23 @@ window.__ModuleLoader__.load({
       const onListCommit = call("onListCommit");
       const onMapNewInput = call("onMapNewInput");
       const onMapAdd = call("onMapAdd");
-      const onModelNameInput = call("onModelNameInput");
-      const onModelAdd = call("onModelAdd");
       const onSelectGroup = call("onSelectGroup");
       const onSearch = call("onSearch");
       const onSave = call("onSave");
       const onReset = call("onReset");
       const onGoIdle = call("onGoIdle");
+      const onGoWork = call("onGoWork");
 
       const busy = String(v.busy || "");
       const warnings = Array.isArray(v.warnings) ? v.warnings : [];
       const listDrafts = isPlainObject(v.listDrafts) ? v.listDrafts : {};
       const mapNew = isPlainObject(v.mapNew) ? v.mapNew : {};
-      const modelName = String(v.modelName ?? "");
       const activeGroupId = CONFIG_GROUP_BY_ID[v.activeGroup] ? v.activeGroup : CONFIG_GROUPS[0].id;
       const searchRaw = String(v.search ?? "");
       const query = searchRaw.trim().toLowerCase();
       const searching = query.length > 0;
-      const dirty = isConfigDirty(saved, draft);
+      // work / idleClock 有各自独立草稿与保存路径，不参与配置中心的 dirty 判断。
+      const dirty = typeof v.dirty === "boolean" ? v.dirty : isConfigCenterDirty(saved, draft);
 
       function textHit(values) {
         return values.some((value) => String(value ?? "").toLowerCase().includes(query));
@@ -672,15 +920,6 @@ window.__ModuleLoader__.load({
         return textHit(values);
       }
 
-      function modelsMatch() {
-        const meta = CONFIG_WORK_MODELS;
-        const raw = getPath(draft, meta.path);
-        const values = [meta.title, meta.desc, meta.path, "模型档位", ...meta.props.flatMap((item) => [item.prop, item.label, item.hint])];
-        for (const tier of meta.defaultTiers) values.push(tier.name);
-        if (isPlainObject(raw)) values.push(...Object.keys(raw));
-        return textHit(values);
-      }
-
       function groupMatches(group) {
         return textHit([group.title, group.desc]);
       }
@@ -694,13 +933,12 @@ window.__ModuleLoader__.load({
         const groupHit = searching && groupMatches(group);
         for (const section of group.sections || []) {
           if (!searching || groupHit || sectionMatches(section)) {
-            out.push({ group, section, fields: section.fields || [], maps: section.maps || [], models: Boolean(section.models) });
+            out.push({ group, section, fields: section.fields || [], maps: section.maps || [] });
             continue;
           }
           const fields = (section.fields || []).filter((path) => fieldMatches(CONFIG_FIELD_BY_PATH[path]));
           const maps = (section.maps || []).filter((path) => mapMatches(CONFIG_MAP_BY_PATH[path]));
-          const models = Boolean(section.models) && modelsMatch();
-          if (fields.length || maps.length || models) out.push({ group, section, fields, maps, models });
+          if (fields.length || maps.length) out.push({ group, section, fields, maps });
         }
         return out;
       }
@@ -848,75 +1086,9 @@ window.__ModuleLoader__.load({
         );
       }
 
-      function renderConfigWorkModels() {
-        const meta = CONFIG_WORK_MODELS;
-        const rawModels = getPath(draft, meta.path);
-        const models = isPlainObject(rawModels) ? rawModels : {};
-        const entries = Object.entries(models);
-        const defaultNames = new Set(meta.defaultTiers.map((tier) => tier.name));
-        const trimmedName = modelName.trim();
-        const duplicateName = Boolean(trimmedName) && Object.prototype.hasOwnProperty.call(models, trimmedName);
-        const atLimit = entries.length >= meta.max;
-        let addReason = "";
-        if (duplicateName) addReason = "该档位名已存在，直接改对应行即可。";
-        else if (atLimit) addReason = `已达到 ${meta.max} 个档位上限，先删一个再加。`;
-        const addDisabled = !trimmedName || Boolean(addReason);
-        const addHint = addReason || `最多 ${meta.max} 个档位；填档位名后添加，新增的档位需要把 provider 与 model 填全。`;
-
-        return h("div", { style: { marginTop: "10px" }, "data-config-work-models": "1" },
-          h("div", { style: { display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap" } },
-            h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, "work.models"),
-            h("span", { style: CFG_STYLE.hint }, `当前 ${entries.length} / ${meta.max} 个档位`)),
-          entries.length === 0
-            ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "6px" } }, "还没有模型档位。添加一个后，work_start 就能按档位名（如 quick / deep）选模型。")
-            : h("div", { style: { display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" } },
-              entries.map(([name, rawEntry]) => {
-                const entry = isPlainObject(rawEntry) ? rawEntry : {};
-                return h("div", { key: name, style: { border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "8px", padding: "8px 10px" } },
-                  h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
-                    h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, name || "（未命名档位）"),
-                    h("code", { style: CFG_STYLE.code }, `${meta.path}.${name}`),
-                    h("span", { style: { fontSize: "10.5px", color: "var(--dsw-alias-label-tertiary)", border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "999px", padding: "0 6px" } },
-                      defaultNames.has(name) ? "默认档位" : "自定义档位"),
-                    h("span", { style: { flex: "1 1 20px" } }),
-                    h("button", {
-                      type: "button", style: C.btnDanger, "data-remove-model": name,
-                      onClick: () => onSetValue(meta.path, removeWorkModel(models, name)),
-                    }, "删除档位")),
-                  h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: "8px 10px" } },
-                    meta.props.map((prop) => {
-                      const propPath = `${meta.path}.${name}.${prop.prop}`;
-                      const propValue = entry[prop.prop] === undefined || entry[prop.prop] === null ? "" : String(entry[prop.prop]);
-                      return h("label", { key: prop.prop, style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
-                        h("span", { style: { display: "flex", alignItems: "baseline", gap: "5px", flexWrap: "wrap" } },
-                          h("span", { style: { fontWeight: 500 } }, prop.label),
-                          h("code", { style: CFG_STYLE.code }, propPath)),
-                        h("input", {
-                          style: C.input, type: "text", value: propValue, placeholder: prop.placeholder || "",
-                          "data-config-path": propPath, "aria-label": `${name} ${prop.label}`, title: prop.hint,
-                          onChange: (e) => onSetValue(meta.path, setWorkModelField(models, name, prop.prop, e.target.value)),
-                        }));
-                    }))
-                );
-              })),
-          h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "10px" } },
-            h("input", {
-              type: "text", style: { ...C.input, width: "220px" }, value: modelName,
-              placeholder: meta.newNamePlaceholder, "aria-label": "新档位名",
-              onChange: (e) => onModelNameInput(e.target.value),
-            }),
-            h("button", { type: "button", style: C.btn2, disabled: addDisabled, onClick: () => onModelAdd() }, "添加档位"),
-            h("span", { style: CFG_STYLE.hint }, addHint)),
-          h("div", { style: { ...CFG_STYLE.hint, marginTop: "8px" } },
-            `默认档位：${meta.defaultTiers.map((tier) => `${tier.name} → ${tier.provider} / ${tier.model} / ${tier.reasoningEffort}`).join("；")}。`),
-          h("div", { style: { ...CFG_STYLE.hint, marginTop: "4px" } },
-            "提供方 Provider 与模型 Model 必填；思考档位 reasoningEffort 可选（例如 low / high / max），留空时不会写入该项。provider 或 model 没填的档位保存时会被服务端丢弃，并在 warnings 里说明。")
-        );
-      }
-
       function renderConfigSection(entry) {
-        const { section, fields, maps, models } = entry;
-        if (!fields.length && !maps.length && !models) return null;
+        const { section, fields, maps } = entry;
+        if (!fields.length && !maps.length) return null;
         return h("div", { key: section.id, style: { ...C.card, padding: "12px 14px", marginBottom: "10px" }, "data-config-section": section.id },
           h("div", { style: { fontWeight: 600, fontSize: "13px" } }, section.title),
           section.desc ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px", lineHeight: "17px" } }, section.desc) : null,
@@ -924,30 +1096,12 @@ window.__ModuleLoader__.load({
             ? h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: "12px 16px", alignItems: "start", marginTop: "10px" } },
               fields.map((path) => (CONFIG_FIELD_BY_PATH[path] ? renderConfigField(CONFIG_FIELD_BY_PATH[path]) : null)))
             : null,
-          (maps || []).map((mapPath) => (CONFIG_MAP_BY_PATH[mapPath] ? renderConfigMap(CONFIG_MAP_BY_PATH[mapPath]) : null)),
-          models ? renderConfigWorkModels() : null
+          (maps || []).map((mapPath) => (CONFIG_MAP_BY_PATH[mapPath] ? renderConfigMap(CONFIG_MAP_BY_PATH[mapPath]) : null))
         );
       }
 
       function renderWarnings(position) {
-        if (warnings.length === 0) return null;
-        return h("div", { style: { ...C.card, borderColor: "#c98a1b", background: "rgba(201,138,27,.06)", marginBottom: "10px" }, "data-config-warnings": position },
-          h("div", { style: { fontWeight: 600, fontSize: "12.5px", marginBottom: "4px" } }, `保存结果：服务端修正了 ${warnings.length} 项`),
-          h("div", { style: { ...CFG_STYLE.hint, marginBottom: "6px" } },
-            "下面这些值没有按你填的原样保存，已按服务端归一化结果写回；配置文件里的值以返回结果为准。"),
-          h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
-            warnings.map((item, index) => {
-              if (typeof item === "string") return h("div", { key: `${position}:${index}`, style: C.warn }, item);
-              const pathText = String(item?.path ?? "");
-              const label = configPathLabel(pathText);
-              const reason = item?.reason ? `；${item.reason}` : "";
-              return h("div", { key: `${position}:${pathText}:${index}`, style: { fontSize: "12px", lineHeight: "18px", wordBreak: "break-word" }, "data-warning-path": pathText },
-                h("div", null,
-                  h("span", { style: { fontWeight: 600 } }, label),
-                  h("code", { style: { ...CFG_STYLE.code, marginLeft: "6px" } }, pathText)),
-                h("div", { style: { color: "#c98a1b" } },
-                  `填 ${formatWarningValue(item?.requested)} → 实际 ${formatWarningValue(item?.applied)}${reason}`));
-            })));
+        return renderConfigWarningsCard(warnings, position);
       }
 
       function renderActionBar(position) {
@@ -957,7 +1111,7 @@ window.__ModuleLoader__.load({
           h("button", { type: "button", style: C.btn2, disabled: saving || !dirty, onClick: () => onReset() }, "撤销改动"),
           h("span", { style: { fontSize: "12px", color: dirty ? "#c98a1b" : "var(--dsw-alias-label-tertiary)" } }, dirty ? "有未保存的改动" : "已与磁盘一致"),
           h("span", { style: { flex: "1 1 20px" } }),
-          h("span", { style: CFG_STYLE.hint }, position === "top" ? "一次保存所有主题" : "保存后区分即时生效与需重启"));
+          h("span", { style: CFG_STYLE.hint }, position === "top" ? "一次保存所有主题" : "本页配置保存后需重启插件"));
       }
 
       function renderGroupPill(group) {
@@ -1000,18 +1154,20 @@ window.__ModuleLoader__.load({
         renderActionBar("top"),
         renderWarnings("top"),
         h("div", { style: { ...CFG_STYLE.hint, marginTop: "-2px", marginBottom: "10px" } },
-          "保存会一次提交所有改过的主题。保存后只有「空闲钟」立即生效；本页其余配置需要重启插件，结果提示会分开列出。"),
+          "保存会一次提交本页所有改过的主题（不包含空闲钟、工作页）。本页配置保存后需重启插件；只有「空闲钟」立即生效，「工作」页保存后也需重启。"),
         h("div", { style: { ...C.card, display: "flex", alignItems: "flex-start", gap: "10px", flexWrap: "wrap", marginBottom: "10px" } },
           h("div", { style: { flex: "1 1 320px", minWidth: 0 } },
             h("div", { style: { fontWeight: 600, fontSize: "12.5px", marginBottom: "3px" } }, "配置范围"),
             h("div", { style: { ...CFG_STYLE.hint, lineHeight: "17px" } },
-              "本页按主题分组管理 config.json 的 120 项固定配置；空闲钟的 7 项在「空闲钟」页签单独编辑（保存即生效），不在本页重复。components 是动态组件配置，没有固定叶子，仍在「组件」页签只读展示。")),
-          h("button", { type: "button", style: C.btn2, onClick: () => onGoIdle() }, "去空闲钟页签")),
+              `本页按主题分组管理 config.json 的 ${CONFIG_CENTER_FIELD_COUNT} 项配置（${CONFIG_GROUPS.map((group) => `${group.title} ${CONFIG_GROUP_COUNTS[group.id]}`).join(" + ")}）；空闲钟 ${IDLE_FIELD_COUNT} 项在「空闲钟」页签单独编辑（保存即生效），工作 ${WORK_FIELD_COUNT} 项在「工作」页签单独编辑（保存后需重启），都不在本页重复；三处合计 ${CONFIG_CENTER_FIELD_COUNT + IDLE_FIELD_COUNT + WORK_FIELD_COUNT} 项固定配置。components 是动态组件配置，没有固定叶子，仍在「组件」页签只读展示。`)),
+          h("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+            h("button", { type: "button", style: C.btn2, onClick: () => onGoIdle() }, "去空闲钟页签"),
+            h("button", { type: "button", style: C.btn2, onClick: () => onGoWork() }, "去工作页签"))),
         h("div", { style: { ...C.card, display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" } },
           h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
             h("input", {
               type: "search", style: { ...C.input, flex: "1 1 240px" }, value: searchRaw,
-              placeholder: `按中文名、key 或说明搜索 ${CONFIG_FIELDS.length} 项配置`,
+              placeholder: `按中文名、key 或说明搜索 ${CONFIG_CENTER_FIELD_COUNT} 项配置`,
               "aria-label": "搜索配置项", onChange: (e) => onSearch(e.target.value),
             }),
             searching ? h("button", { type: "button", style: C.btn2, onClick: () => onSearch("") }, "清空搜索") : null),
@@ -1023,6 +1179,334 @@ window.__ModuleLoader__.load({
             `没有匹配“${searchRaw}”的配置项。换一个中文名、key 片段或说明里的词试试。`),
         renderActionBar("bottom"),
         renderWarnings("bottom")
+      );
+    }
+
+    /**
+     * 纯函数视图：「工作」独立页签。
+     * view = { draft: workDraft, saved: config.work, catalog: workCatalog, file, busy, warnings, modelName, handlers }
+     * 档位三项（provider/model/reasoningEffort）全部是 select，选项只来自 DSH 实时目录；旧值作为“当前配置”选项保留。
+     */
+    function buildWorkPage(view = {}) {
+      const v = isPlainObject(view) ? view : {};
+      const draft = isPlainObject(v.draft) ? v.draft : {};
+      const saved = isPlainObject(v.saved) ? v.saved : {};
+      const catalog = v.catalog;
+      const catalogInfo = workCatalogInfo(catalog);
+      const handlers = isPlainObject(v.handlers) ? v.handlers : {};
+      const call = (name) => (typeof handlers[name] === "function" ? handlers[name] : () => {});
+      const onSetValue = call("onSetValue");
+      const onModelNameInput = call("onModelNameInput");
+      const onModelAdd = call("onModelAdd");
+      const onRefreshCatalog = call("onRefreshCatalog");
+      const onSave = call("onSave");
+      const onReset = call("onReset");
+
+      const busy = String(v.busy || "");
+      const warnings = Array.isArray(v.warnings) ? v.warnings : [];
+      const modelName = String(v.modelName ?? "");
+      const dirty = !deepEqual(saved, draft);
+      const models = isPlainObject(draft.models) ? draft.models : {};
+      const savedModels = isPlainObject(saved.models) ? saved.models : {};
+      const issues = workModelSelectionIssues(models, savedModels, catalog);
+      const defaultModelIssue = workDefaultModelIssue(draft);
+      const catalogUsable = !catalogInfo.unavailable && catalogInfo.groups.length > 0;
+
+      function renderFieldHeading(field) {
+        return h("div", { style: { display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap", minWidth: 0 } },
+          h("span", { style: { fontWeight: 500, fontSize: "12.5px" } }, field.label),
+          h("code", { style: CFG_STYLE.code }, field.path));
+      }
+
+      function renderFieldFooter(field) {
+        return h("div", { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+          h("div", { style: CFG_STYLE.hint }, field.hint),
+          h("div", { style: { ...CFG_STYLE.hint, opacity: 0.9 } }, configFieldMetaText(field)));
+      }
+
+      function selectNode(dataPath, ariaLabel, value, options, onChange, extraProps = {}) {
+        return h("select", {
+          style: { ...C.input, width: "100%" }, value,
+          "data-config-path": dataPath, "aria-label": ariaLabel,
+          onChange: (e) => onChange(e.target.value),
+          ...extraProps,
+        }, options.map((item) => h("option", {
+          key: `${dataPath}:${item.value}`,
+          value: item.value,
+          disabled: item.disabled === true,
+          ...(item.extra || {}),
+        }, item.label)));
+      }
+
+      function renderDefaultModelField(field) {
+        const raw = getPath(draft, "defaultModel");
+        const current = raw === undefined || raw === null ? "" : String(raw);
+        const tierNames = Object.keys(models);
+        const options = [{ value: "", label: "跟随全局默认模型（留空）" }, ...tierNames.map((name) => ({ value: name, label: `档位 ${name}` }))];
+        if (current && !tierNames.includes(current)) options.push({ value: current, label: `当前配置：${current}（不在当前档位中）` });
+        return h("div", { key: field.path, "data-config-field": field.path, style: CFG_STYLE.field },
+          renderFieldHeading(field),
+          selectNode(field.path, field.label, current, options, (next) => onSetValue("defaultModel", next)),
+          renderFieldFooter(field),
+          defaultModelIssue ? h("div", { style: { ...CFG_STYLE.hint, color: "#c98a1b" } }, defaultModelIssue) : null);
+      }
+
+      function renderWorkScalarField(field) {
+        if (field.path === "work.defaultModel") return renderDefaultModelField(field);
+        const relative = field.path.startsWith("work.") ? field.path.slice(5) : field.path;
+        const raw = getPath(draft, relative);
+        const value = raw === undefined || raw === null ? field.default : raw;
+        const wrapperStyle = { ...CFG_STYLE.field, ...(field.wide ? { gridColumn: "1 / -1" } : {}) };
+
+        if (field.type === "bool") {
+          const checked = raw === undefined || raw === null ? field.default === true : raw !== false;
+          return h("div", { key: field.path, "data-config-field": field.path, style: wrapperStyle },
+            h("label", { style: { display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap", cursor: "pointer", fontSize: "12.5px", fontWeight: 500 } },
+              h("input", {
+                type: "checkbox", checked, "data-config-path": field.path, "aria-label": field.label,
+                onChange: (e) => onSetValue(relative, e.target.checked),
+              }),
+              h("span", null, field.label),
+              h("code", { style: CFG_STYLE.code }, field.path)),
+            renderFieldFooter(field));
+        }
+
+        let control = null;
+        if (field.type === "select") {
+          const options = field.options || [];
+          const current = options.some((item) => item.value === value) ? value : field.default;
+          control = selectNode(field.path, field.label, current, options, (next) => onSetValue(relative, next));
+        } else if (field.type === "int" || field.type === "number") {
+          let shown = "";
+          if (typeof value === "number") shown = Number.isFinite(value) ? value : "";
+          else if (typeof value === "string" && value !== "") shown = value;
+          const numberProps = {
+            style: C.input, type: "number", value: shown,
+            step: field.step === undefined ? 1 : field.step,
+            "data-config-path": field.path, "aria-label": field.label,
+            onChange: (e) => {
+              const rawText = e.target.value;
+              if (rawText === "") { onSetValue(relative, ""); return; }
+              const n = Number(rawText);
+              onSetValue(relative, Number.isFinite(n) ? n : rawText);
+            },
+          };
+          if (field.min !== undefined) numberProps.min = field.min;
+          if (field.max !== undefined) numberProps.max = field.max;
+          control = h("input", numberProps);
+        } else {
+          const shown = value === undefined || value === null ? "" : String(value);
+          control = h("input", {
+            style: C.input, type: "text", value: shown, placeholder: field.placeholder || "",
+            "data-config-path": field.path, "aria-label": field.label,
+            onChange: (e) => onSetValue(relative, e.target.value),
+          });
+        }
+        return h("div", { key: field.path, "data-config-field": field.path, style: wrapperStyle },
+          renderFieldHeading(field), control, renderFieldFooter(field));
+      }
+
+      function renderCatalogCard() {
+        let summary = "";
+        let tone = "";
+        if (!catalogInfo.loaded) {
+          summary = "模型目录尚未读取。点「刷新目录」从 DSH 读取当前实际配置过的模型。";
+        } else if (catalogInfo.unavailable) {
+          summary = `DSH 模型目录不可用：${catalogInfo.error || "未知错误"}`;
+          tone = "#c98a1b";
+        } else if (catalogInfo.groups.length === 0) {
+          summary = "DSH 当前没有可用模型（0 个提供方、0 个模型）。";
+          tone = "#c98a1b";
+        } else {
+          summary = `目录来源：DSH 当前可用 ${catalogInfo.providerCount} 个提供方、${catalogInfo.modelCount} 个模型。`;
+        }
+        const failureText = catalogInfo.failures.map((failure) => {
+          const name = failure.name || failure.id || "未知 provider";
+          const idText = failure.name && failure.id && failure.name !== failure.id ? `（${failure.id}）` : "";
+          return `${name}${idText}：${failure.message || "未知错误"}`;
+        }).join("；");
+        const catalogBusy = busy === "work-catalog";
+        return h("div", { style: { ...C.card, marginBottom: "10px" }, "data-work-catalog": "1" },
+          h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" } },
+            h("div", { style: { flex: "1 1 280px", minWidth: 0 } },
+              h("div", { style: { fontWeight: 600, fontSize: "12.5px" } }, "模型目录（DSH 实时）"),
+              h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px", color: tone || undefined } }, summary)),
+            h("button", { type: "button", style: C.btn2, disabled: catalogBusy, onClick: () => onRefreshCatalog() }, catalogBusy ? "读取目录中…" : "刷新目录")),
+          catalogInfo.failures.length > 0
+            ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "6px", color: "#c98a1b" } }, `读取失败的 provider：${failureText}。它们不在可选目录里，旧配置值仍会保留并标注。`)
+            : null,
+          h("div", { style: { ...CFG_STYLE.hint, marginTop: "6px" } },
+            "档位的提供方、模型、思考档位只从这份目录下拉选择，不能手输目录外的值。旧配置值不在目录里时会标成「当前配置」，不会自动改值或丢失；目录不可用时不会退回自由文本输入。"));
+      }
+
+      function renderWorkModels() {
+        const meta = CONFIG_WORK_MODELS;
+        const entries = Object.entries(models);
+        const defaultNames = new Set(meta.defaultTiers.map((tier) => tier.name));
+        const trimmedName = modelName.trim();
+        const duplicateName = Boolean(trimmedName) && Object.prototype.hasOwnProperty.call(models, trimmedName);
+        const atLimit = entries.length >= meta.max;
+        let addReason = "";
+        if (duplicateName) addReason = "该档位名已存在，直接改对应行即可。";
+        else if (atLimit) addReason = `已达到 ${meta.max} 个档位上限，先删一个再加。`;
+        else if (!catalogUsable) {
+          addReason = catalogInfo.loaded && !catalogInfo.unavailable && catalogInfo.groups.length === 0
+            ? "DSH 目录里没有可用模型，暂时不能新增档位。"
+            : "DSH 模型目录不可用或尚未读取，刷新目录后才能新增档位。";
+        }
+        const addDisabled = !trimmedName || Boolean(addReason);
+        const addHint = addReason || `最多 ${meta.max} 个档位；填档位名后添加，新增后从 DSH 目录选择提供方、模型与思考档位。`;
+
+        return h("div", { style: { marginTop: "10px" }, "data-work-models": "1" },
+          h("div", { style: { display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap" } },
+            h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, "work.models"),
+            h("span", { style: CFG_STYLE.hint }, `当前 ${entries.length} / ${meta.max} 个档位`)),
+          entries.length === 0
+            ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "6px" } }, "还没有模型档位。添加一个后，work_start 就能按档位名（如 quick / deep）选模型。")
+            : h("div", { style: { display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" } },
+              entries.map(([name, rawEntry]) => {
+                const entry = isPlainObject(rawEntry) ? rawEntry : {};
+                const provider = String(entry.provider ?? "").trim();
+                const model = String(entry.model ?? "").trim();
+                const effort = String(entry.reasoningEffort ?? "").trim();
+                const providerGroup = catalogInfo.groups.find((group) => group.id === provider);
+                const modelDef = providerGroup ? providerGroup.models.find((item) => item.id === model) : null;
+                const efforts = modelDef ? workCatalogEfforts(modelDef) : [];
+
+                const providerOptions = [{ value: "", label: "请选择提供方", disabled: true }];
+                for (const group of catalogInfo.groups) {
+                  providerOptions.push({
+                    value: group.id,
+                    label: group.name && group.name !== group.id ? `${group.name}（${group.id}）` : group.id,
+                  });
+                }
+                if (provider && !providerGroup) providerOptions.push({ value: provider, label: workLegacyProviderLabel(catalogInfo, provider) });
+
+                const modelOptions = [{ value: "", label: "请选择模型", disabled: true }];
+                if (providerGroup) {
+                  for (const item of providerGroup.models) {
+                    modelOptions.push({
+                      value: item.id,
+                      label: item.name && item.name !== item.id ? `${item.name}（${item.id}）` : item.id,
+                    });
+                  }
+                }
+                if (model && !modelDef) modelOptions.push({ value: model, label: workLegacyModelLabel(catalogInfo, provider, model) });
+
+                const effortOptions = [{ value: "", label: "不指定（不写 reasoningEffort）" }];
+                for (const item of efforts) {
+                  effortOptions.push({
+                    value: item.id,
+                    label: item.name && item.name !== item.id ? `${item.name}（${item.id}）` : item.id,
+                    ...(item.description ? { extra: { title: item.description } } : {}),
+                  });
+                }
+                if (effort && !efforts.some((item) => item.id === effort)) {
+                  effortOptions.push({ value: effort, label: workLegacyEffortLabel(catalogInfo, effort) });
+                }
+
+                const legacyNotes = [];
+                if (provider && !providerGroup) legacyNotes.push(workLegacyProviderLabel(catalogInfo, provider));
+                if (model && !modelDef) legacyNotes.push(workLegacyModelLabel(catalogInfo, provider, model));
+                if (effort && !efforts.some((item) => item.id === effort)) legacyNotes.push(workLegacyEffortLabel(catalogInfo, effort));
+
+                const providerPath = `${meta.path}.${name}.provider`;
+                const modelPath = `${meta.path}.${name}.model`;
+                const effortPath = `${meta.path}.${name}.reasoningEffort`;
+
+                return h("div", { key: name, style: { border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "8px", padding: "8px 10px" }, "data-work-model": name },
+                  h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
+                    h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, name || "（未命名档位）"),
+                    h("code", { style: CFG_STYLE.code }, `${meta.path}.${name}`),
+                    h("span", { style: { fontSize: "10.5px", color: "var(--dsw-alias-label-tertiary)", border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "999px", padding: "0 6px" } },
+                      defaultNames.has(name) ? "默认档位" : "自定义档位"),
+                    h("span", { style: { flex: "1 1 20px" } }),
+                    h("button", {
+                      type: "button", style: C.btnDanger, "data-remove-model": name,
+                      onClick: () => onSetValue("models", removeWorkModel(models, name)),
+                    }, "删除档位")),
+                  h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: "8px 10px" } },
+                    h("label", { style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
+                      h("span", { style: { display: "flex", alignItems: "baseline", gap: "5px", flexWrap: "wrap" } },
+                        h("span", { style: { fontWeight: 500 } }, meta.props[0].label),
+                        h("code", { style: CFG_STYLE.code }, providerPath)),
+                      selectNode(providerPath, `${name} 提供方`, provider, providerOptions, (next) => onSetValue("models", changeWorkTierSelection(models, name, "provider", next, catalog)), { title: meta.props[0].hint })),
+                    h("label", { style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
+                      h("span", { style: { display: "flex", alignItems: "baseline", gap: "5px", flexWrap: "wrap" } },
+                        h("span", { style: { fontWeight: 500 } }, meta.props[1].label),
+                        h("code", { style: CFG_STYLE.code }, modelPath)),
+                      selectNode(modelPath, `${name} 模型`, model, modelOptions, (next) => onSetValue("models", changeWorkTierSelection(models, name, "model", next, catalog)), { title: meta.props[1].hint })),
+                    h("label", { style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
+                      h("span", { style: { display: "flex", alignItems: "baseline", gap: "5px", flexWrap: "wrap" } },
+                        h("span", { style: { fontWeight: 500 } }, meta.props[2].label),
+                        h("code", { style: CFG_STYLE.code }, effortPath)),
+                      selectNode(effortPath, `${name} 思考档位`, effort, effortOptions, (next) => onSetValue("models", changeWorkTierSelection(models, name, "reasoningEffort", next, catalog)), { title: meta.props[2].hint }))),
+                  legacyNotes.length > 0
+                    ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "6px", color: "#c98a1b" } },
+                      `兼容保留：${legacyNotes.join("；")}。保存时服务端按原归一化处理，不会因目录临时失败硬拒。`)
+                    : null
+                );
+              })),
+          h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "10px" } },
+            h("input", {
+              type: "text", style: { ...C.input, width: "220px" }, value: modelName,
+              placeholder: meta.newNamePlaceholder, "aria-label": "新档位名",
+              onChange: (e) => onModelNameInput(e.target.value),
+            }),
+            h("button", { type: "button", style: C.btn2, disabled: addDisabled, onClick: () => onModelAdd() }, "添加档位"),
+            h("span", { style: CFG_STYLE.hint }, addHint)),
+          h("div", { style: { ...CFG_STYLE.hint, marginTop: "8px" } },
+            `默认档位：${meta.defaultTiers.map((tier) => `${tier.name} → ${tier.provider} / ${tier.model} / ${tier.reasoningEffort}`).join("；")}。`),
+          h("div", { style: { ...CFG_STYLE.hint, marginTop: "4px" } },
+            "提供方、模型、思考档位都从 DSH 目录下拉选择；provider 与 model 必填，思考档位选「不指定」时配置里省略 reasoningEffort。改提供方 / 模型后，不在新目录里的模型 / 思考档位会自动清空（同 id 能保留则保留）。provider 或 model 没选全的档位不能保存。"),
+          issues.length > 0
+            ? h("div", { style: { ...C.card, borderColor: "var(--dsw-alias-state-error-primary)", marginTop: "8px" }, "data-work-validation": "1" },
+              h("div", { style: { fontWeight: 600, fontSize: "12px", color: "var(--dsw-alias-state-error-primary)" } }, `还不能保存：${issues.length} 个档位需要处理`),
+              h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px" } }, issues.join("；")))
+            : null
+        );
+      }
+
+      function renderActionBar(position) {
+        const saving = busy === "work";
+        const blocked = issues.length > 0;
+        return h("div", { style: { ...C.card, display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }, "data-work-actions": position },
+          h("button", { type: "button", style: C.btn, disabled: saving || !dirty || blocked, onClick: () => onSave() }, saving ? "保存中…" : "保存工作配置"),
+          h("button", { type: "button", style: C.btn2, disabled: saving || !dirty, onClick: () => onReset() }, "撤销改动"),
+          h("span", { style: { fontSize: "12px", color: dirty ? "#c98a1b" : "var(--dsw-alias-label-tertiary)" } }, dirty ? "有未保存的改动" : "已与磁盘一致"),
+          blocked ? h("span", { style: { ...CFG_STYLE.hint, color: "var(--dsw-alias-state-error-primary)" } }, "有档位还没选全/合法，修好才能保存") : null,
+          h("span", { style: { flex: "1 1 20px" } }),
+          h("span", { style: CFG_STYLE.hint }, position === "top" ? "只提交 work 段" : "保存后需重启插件"));
+      }
+
+      const mainSection = WORK_PAGE_SECTIONS.find((section) => section.id === "work-main");
+      const mainFields = (mainSection?.fields || []).map((path) => CONFIG_FIELD_BY_PATH[path]).filter(Boolean);
+      const modelsSection = WORK_PAGE_SECTIONS.find((section) => section.id === "work-models");
+
+      return h("div", { style: { display: "flex", flexDirection: "column" }, "data-work-page": "1" },
+        h("div", { style: { display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap", marginBottom: "8px" } },
+          h("div", { style: { fontSize: "15px", fontWeight: 600 } }, "工作会话"),
+          h("span", { style: { ...CFG_STYLE.hint, wordBreak: "break-all" } }, `配置文件：${v.file ? String(v.file) : "（默认值，还没落盘）"}`)),
+        renderActionBar("top"),
+        renderConfigWarningsCard(warnings, "work-top"),
+        h("div", { style: { ...CFG_STYLE.hint, marginTop: "-2px", marginBottom: "10px" } },
+          "保存只提交 work 段，成功后回读同步；保存后需重启插件生效。工作页草稿与「配置」页、空闲钟的草稿互不干扰。"),
+        h("div", { style: { ...C.card, marginBottom: "10px" } },
+          h("div", { style: { fontWeight: 600, fontSize: "12.5px", marginBottom: "3px" } }, "工作范围"),
+          h("div", { style: { ...CFG_STYLE.hint, lineHeight: "17px" } },
+            `本页管理 work 全量 ${WORK_FIELD_COUNT} 项：8 个派工 / 会话参数 + work.models 默认 quick/deep 的 6 个档位属性；「配置」页的 ${CONFIG_CENTER_FIELD_COUNT} 项与「空闲钟」的 ${IDLE_FIELD_COUNT} 项不在本页。模型相关项只能从 DSH 实时目录下拉选择。`)),
+        renderCatalogCard(),
+        h("div", { style: { ...C.card, padding: "12px 14px", marginBottom: "10px" }, "data-work-section": "work-main" },
+          h("div", { style: { fontWeight: 600, fontSize: "13px" } }, mainSection?.title || "派工与会话"),
+          mainSection?.desc ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px", lineHeight: "17px" } }, mainSection.desc) : null,
+          h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: "12px 16px", alignItems: "start", marginTop: "10px" } },
+            mainFields.map((field) => renderWorkScalarField(field)))),
+        h("div", { style: { ...C.card, padding: "12px 14px", marginBottom: "10px" }, "data-work-section": "work-models" },
+          h("div", { style: { fontWeight: 600, fontSize: "13px" } }, modelsSection?.title || "模型档位（work.models）"),
+          modelsSection?.desc ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px", lineHeight: "17px" } }, modelsSection.desc) : null,
+          renderWorkModels()),
+        renderActionBar("bottom"),
+        renderConfigWarningsCard(warnings, "work-bottom")
       );
     }
 
@@ -1077,11 +1561,17 @@ window.__ModuleLoader__.load({
       const [configSearch, setConfigSearch] = useState("");
       const [configListDrafts, setConfigListDrafts] = useState({});
       const [configMapNew, setConfigMapNew] = useState({});
-      const [configModelName, setConfigModelName] = useState("");
+      // 独立草稿：work 页、idleClock 各自一份；与 configDraft 互不覆盖（35-39）。
+      const [workDraft, setWorkDraft] = useState(null);
+      const [workCatalog, setWorkCatalog] = useState(null);
+      const [workModelName, setWorkModelName] = useState("");
+      const [workWarnings, setWorkWarnings] = useState([]);
+      const [idleDraft, setIdleDraft] = useState(null);
 
       function flash(label) {
         setNotice(label);
         setWarnings([]);
+        setWorkWarnings([]);
       }
 
       function clearFlash() {
@@ -1116,14 +1606,39 @@ window.__ModuleLoader__.load({
 
       const loadConfig = useCallback(async () => {
         const data = await api("/config");
-        setConfig(data.config || null);
-        setConfigDraft(data.config || null);
+        const next = isPlainObject(data.config) ? data.config : null;
+        setConfig(next);
+        setConfigDraft(next);
         setConfigFile(data.file || "");
-        // 手动刷新 / 空闲钟保存后重新读回服务端配置时，丢弃配置页未提交的输入草稿，
-        // 让 dirty 状态与磁盘（服务端当前配置）重新对齐。
+        // 冷加载 / 手动「刷新全部」才重置全部草稿；各页保存走局部同步，不调用这里。
+        setIdleDraft(next && isPlainObject(next.idleClock) ? next.idleClock : null);
+        setWorkDraft(next && isPlainObject(next.work) ? next.work : null);
         setConfigListDrafts({});
         setConfigMapNew({});
-        setConfigModelName("");
+        setWorkModelName("");
+      }, []);
+
+      const loadWorkCatalog = useCallback(async () => {
+        try {
+          const data = await api("/work/model-catalog");
+          if (!isPlainObject(data) || !Array.isArray(data.groups)) {
+            const broken = {
+              ok: false, unavailable: true, error: "模型目录接口返回格式异常",
+              groups: [], routableProviders: [], failures: [], providerCount: 0, modelCount: 0,
+            };
+            setWorkCatalog(broken);
+            return broken;
+          }
+          setWorkCatalog(data);
+          return data;
+        } catch (e) {
+          const unavailable = {
+            ok: false, unavailable: true, error: String(e?.message || e),
+            groups: [], routableProviders: [], failures: [], providerCount: 0, modelCount: 0,
+          };
+          setWorkCatalog(unavailable);
+          return unavailable;
+        }
       }, []);
 
       const loadIdle = useCallback(async () => {
@@ -1145,6 +1660,7 @@ window.__ModuleLoader__.load({
           ["记忆", loadMemory("", "")],
           ["配置", loadConfig()],
           ["空闲钟", loadIdle()],
+          ["工作模型目录", loadWorkCatalog()],
           ["会话", loadSessions()],
         ];
         const results = await Promise.allSettled(jobs.map(([, job]) => job));
@@ -1152,7 +1668,7 @@ window.__ModuleLoader__.load({
         if (failed.length) {
           setError(`这些没加载成功：${failed.join("、")}。多半是插件和宿主版本对不上，重启 DSH 再试；还不行就看「自检」。`);
         }
-      }, [loadCore, loadMemory, loadConfig, loadIdle, loadSessions]);
+      }, [loadCore, loadMemory, loadConfig, loadIdle, loadWorkCatalog, loadSessions]);
 
       useEffect(() => { void load(); }, [load]);
 
@@ -1293,14 +1809,6 @@ window.__ModuleLoader__.load({
         setConfigMapNew((prev) => ({ ...(isPlainObject(prev) ? prev : {}), [mapPath]: "" }));
       }
 
-      function addConfigWorkModel() {
-        const currentRaw = getPath(configDraft, "work.models");
-        const result = addWorkModel(isPlainObject(currentRaw) ? currentRaw : {}, configModelName, CONFIG_WORK_MODELS.max);
-        if (!result.ok) return;
-        setConfigValue("work.models", result.models);
-        setConfigModelName("");
-      }
-
       function selectConfigGroup(id) {
         setConfigGroup(id);
         setConfigSearch("");
@@ -1308,9 +1816,9 @@ window.__ModuleLoader__.load({
 
       async function saveConfig() {
         if (!configDraft) return;
-        // 一次保存仍是一个动作；只把顶层有变化的段作为补丁提交。
+        // 一次保存仍是一个动作；配置中心只提交自己的段（work / idleClock 有各自独立草稿与保存入口）。
         // 这样服务端 applied.live / restart 只会列这次真正动过的段，warnings 也不会混入旧值。
-        const patch = buildConfigPatch(config, configDraft);
+        const patch = buildConfigCenterPatch(config, configDraft);
         if (Object.keys(patch).length === 0) {
           flash("没有未保存的改动");
           return;
@@ -1318,12 +1826,12 @@ window.__ModuleLoader__.load({
         setBusy("config"); clearFlash(); setWarnings([]);
         try {
           const result = await api("/config", { method: "POST", body: JSON.stringify({ config: patch }) });
-          const saved = result.config || configDraft;
+          const saved = isPlainObject(result.config) ? result.config : configDraft;
           setConfig(saved);
           setConfigDraft(saved);
           setConfigListDrafts({});
           setConfigMapNew({});
-          setConfigModelName("");
+          // idleDraft / workDraft 保持不动：其他页签未保存的改动不被配置中心保存冲掉。
           const serverWarnings = Array.isArray(result.warnings) ? result.warnings : [];
           setWarnings(serverWarnings);
           const applied = describeConfigApplied(result.applied);
@@ -1342,25 +1850,101 @@ window.__ModuleLoader__.load({
         setConfigDraft(config);
         setConfigListDrafts({});
         setConfigMapNew({});
-        setConfigModelName("");
         setWarnings([]);
         flash("已恢复为当前生效值");
       }
 
-      // ── 空闲钟 ──────────────────────────────────────────────────
+      // ── 工作（独立页签） ────────────────────────────────────────
+      function setWorkValue(path, value) {
+        setWorkDraft((prev) => setPath(isPlainObject(prev) ? prev : {}, path, value));
+      }
+
+      function addWorkTier() {
+        if (!workCatalogUsable(workCatalog)) return;
+        const currentRaw = getPath(workDraft, "models");
+        const result = addWorkModel(isPlainObject(currentRaw) ? currentRaw : {}, workModelName, CONFIG_WORK_MODELS.max);
+        if (!result.ok) return;
+        setWorkValue("models", result.models);
+        setWorkModelName("");
+      }
+
+      async function refreshWorkCatalog() {
+        setBusy("work-catalog"); clearFlash();
+        try {
+          const data = await loadWorkCatalog();
+          if (data?.unavailable || !Array.isArray(data?.groups)) setError(`模型目录不可用：${data?.error || "未知错误"}`);
+          else flash(`模型目录已刷新：${data.providerCount ?? data.groups.length} 个提供方，${data.modelCount ?? 0} 个模型`);
+        } catch (e) {
+          setError(String(e?.message || e));
+        } finally {
+          setBusy("");
+        }
+      }
+
+      async function saveWork() {
+        if (!workDraft) return;
+        if (!isWorkDirty(config, workDraft)) {
+          flash("没有未保存的工作改动");
+          return;
+        }
+        // 保险丝：UI 已经禁用了不合法的保存按钮；这里再校验一遍，防止目录竞态/程序化调用绕过。
+        const issues = workModelSelectionIssues(workDraft.models, config?.work?.models, workCatalog);
+        if (issues.length) {
+          setError(`工作配置还不能保存：${issues.join("；")}`);
+          return;
+        }
+        setBusy("work"); clearFlash(); setWorkWarnings([]);
+        try {
+          // 只提交 work 段；配置中心与空闲钟的未保存草稿不在 payload 里。
+          const result = await api("/config", { method: "POST", body: JSON.stringify({ config: { work: workDraft } }) });
+          const savedConfig = isPlainObject(result.config)
+            ? result.config
+            : { ...(isPlainObject(config) ? config : {}), work: workDraft };
+          const savedWork = isPlainObject(savedConfig.work) ? savedConfig.work : workDraft;
+          setConfig(savedConfig);
+          // 只把 work 合回配置中心草稿，保留配置中心尚未保存的其他字段改动。
+          setConfigDraft((prev) => (isPlainObject(prev) ? { ...prev, work: savedWork } : savedConfig));
+          setWorkDraft(savedWork);
+          setWorkModelName("");
+          const serverWarnings = Array.isArray(result.warnings) ? result.warnings : [];
+          setWorkWarnings(serverWarnings);
+          const applied = describeConfigApplied(result.applied || { live: [], restart: ["work"] });
+          const bits = [];
+          if (applied.text) bits.push(applied.text);
+          if (serverWarnings.length) bits.push(`服务端修正了 ${serverWarnings.length} 项，详见工作页`);
+          setNotice(`工作配置已保存${bits.length ? `；${bits.join("；")}` : ""}`);
+        } catch (e) {
+          setError(String(e?.message || e));
+        } finally {
+          setBusy("");
+        }
+      }
+
+      function resetWorkDraft() {
+        setWorkDraft(isPlainObject(config?.work) ? config.work : null);
+        setWorkWarnings([]);
+        setWorkModelName("");
+        flash("已恢复为当前生效的工作配置");
+      }
+
+      // ── 空闲钟（独立草稿） ──────────────────────────────────────
       function setIdleValue(path, value) {
-        setConfigDraft((prev) => setPath(prev || {}, `idleClock.${path}`, value));
+        setIdleDraft((prev) => setPath(isPlainObject(prev) ? prev : {}, path, value));
       }
 
       async function saveIdle() {
-        if (!configDraft?.idleClock) return;
-        setBusy("idle"); clearFlash();
+        if (!isPlainObject(idleDraft)) return;
+        setBusy("idle"); clearFlash(); setWarnings([]);
         try {
-          const result = await api("/idle/config", { method: "POST", body: JSON.stringify({ idleClock: configDraft.idleClock }) });
+          // 只提交 idleClock；不再调用 loadConfig()（那会冲掉配置中心 / 工作页的未保存草稿）。
+          const result = await api("/idle/config", { method: "POST", body: JSON.stringify({ idleClock: idleDraft }) });
           setIdle(result);
-          setWarnings([]);
+          const latest = await api("/idle/config").catch(() => null);
+          const savedIdle = isPlainObject(latest?.idleClock) ? latest.idleClock : idleDraft;
+          setConfig((prev) => (isPlainObject(prev) ? { ...prev, idleClock: savedIdle } : prev));
+          setConfigDraft((prev) => (isPlainObject(prev) ? { ...prev, idleClock: savedIdle } : prev));
+          setIdleDraft(savedIdle);
           flash("空闲钟配置已保存，立即生效");
-          await loadConfig();
         } catch (e) {
           setError(String(e?.message || e));
         } finally {
@@ -1686,28 +2270,48 @@ window.__ModuleLoader__.load({
           search: configSearch,
           listDrafts: configListDrafts,
           mapNew: configMapNew,
-          modelName: configModelName,
           handlers: {
             onSetValue: setConfigValue,
             onListInput: setConfigListInput,
             onListCommit: commitConfigListInput,
             onMapNewInput: setConfigMapNewKey,
             onMapAdd: addConfigMapNewKey,
-            onModelNameInput: setConfigModelName,
-            onModelAdd: addConfigWorkModel,
             onSelectGroup: selectConfigGroup,
             onSearch: setConfigSearch,
             onSave: saveConfig,
             onReset: resetConfigDraft,
             onGoIdle: () => setTab("idle"),
+            onGoWork: () => setTab("work"),
+          },
+        });
+      }
+
+      // ── 渲染：工作 ──────────────────────────────────────────────
+      function renderWork() {
+        if (!workDraft) return h(Empty, null, "加载中…");
+        return buildWorkPage({
+          draft: workDraft,
+          saved: isPlainObject(config?.work) ? config.work : {},
+          catalog: workCatalog,
+          file: configFile,
+          busy,
+          warnings: workWarnings,
+          modelName: workModelName,
+          handlers: {
+            onSetValue: setWorkValue,
+            onModelNameInput: setWorkModelName,
+            onModelAdd: addWorkTier,
+            onRefreshCatalog: refreshWorkCatalog,
+            onSave: saveWork,
+            onReset: resetWorkDraft,
           },
         });
       }
 
       // ── 渲染：空闲钟 ────────────────────────────────────────────
       function renderIdle() {
-        if (!configDraft?.idleClock) return h(Empty, null, "加载中…");
-        const c = configDraft.idleClock;
+        if (!idleDraft) return h(Empty, null, "加载中…");
+        const c = idleDraft;
         const idleMinutes = Math.round(Number(idle?.idleMs || 0) / 60000);
         return h("div", null,
           h("div", { style: { ...C.card, marginBottom: "10px" } },
@@ -1844,8 +2448,9 @@ window.__ModuleLoader__.load({
         ["overview", "概览"],
         ["persona", "人格"],
         ["memory", "记忆"],
-        ["config", "配置"],
         ["idle", "空闲钟"],
+        ["work", "工作"],
+        ["config", "配置"],
         ["session", "会话"],
         ["components", "组件"],
         ["diag", "自检"],
@@ -1863,6 +2468,7 @@ window.__ModuleLoader__.load({
             onClick: () => {
               setTab(id);
               if (id === "diag") void loadDiagnostics().catch((e) => setError(String(e?.message || e)));
+              if (id === "work" && !workCatalog) void loadWorkCatalog();
             },
             style: {
               border: "none",
@@ -1880,11 +2486,12 @@ window.__ModuleLoader__.load({
           tab === "overview" ? renderOverview()
             : tab === "persona" ? renderPersona()
               : tab === "memory" ? renderMemory()
-                : tab === "config" ? renderConfig()
-                  : tab === "idle" ? renderIdle()
-                    : tab === "session" ? renderSession()
-                      : tab === "components" ? renderComponents()
-                        : renderDiagnostics()));
+                : tab === "idle" ? renderIdle()
+                  : tab === "work" ? renderWork()
+                    : tab === "config" ? renderConfig()
+                      : tab === "session" ? renderSession()
+                        : tab === "components" ? renderComponents()
+                          : renderDiagnostics()));
     }
 
     const NAMES = { nav: "OneFish" };
@@ -1908,11 +2515,17 @@ window.__ModuleLoader__.load({
     exports.__api = api;
     // 配置中心测试钩子：字段元数据 / 分组 / 纯视图 / 纯编辑函数，供测试逐叶核对 DEFAULT_CONFIG。
     exports.__configFields = CONFIG_FIELDS;
+    exports.__configCenterFields = CONFIG_FIELDS.filter((field) => !field.path.startsWith("work."));
+    exports.__workFields = WORK_FIELDS;
     exports.__configGroups = CONFIG_GROUPS;
     exports.__configMaps = CONFIG_MAPS;
     exports.__configWorkModels = CONFIG_WORK_MODELS;
     exports.__configGroupCounts = CONFIG_GROUP_COUNTS;
+    exports.__configCenterCount = CONFIG_CENTER_FIELD_COUNT;
+    exports.__workCount = WORK_FIELD_COUNT;
+    exports.__workSections = WORK_PAGE_SECTIONS;
     exports.__buildConfigPage = buildConfigPage;
+    exports.__buildWorkPage = buildWorkPage;
     exports.__configHelpers = {
       deepEqual,
       getPath,
@@ -1926,7 +2539,19 @@ window.__ModuleLoader__.load({
       removeWorkModel,
       setWorkModelField,
       buildConfigPatch,
+      buildConfigCenterPatch,
       isConfigDirty,
+      isConfigCenterDirty,
+      isWorkDirty,
+      workCatalogInfo,
+      workCatalogEfforts,
+      workCatalogUsable,
+      changeWorkTierSelection,
+      workModelSelectionIssues,
+      workDefaultModelIssue,
+      workLegacyProviderLabel,
+      workLegacyModelLabel,
+      workLegacyEffortLabel,
       formatWarningValue,
       configPathLabel,
       configTopLevelLabel,
@@ -1936,11 +2561,17 @@ window.__ModuleLoader__.load({
     };
     exports.__config = {
       fields: CONFIG_FIELDS,
+      centerFields: exports.__configCenterFields,
+      workFields: WORK_FIELDS,
       groups: CONFIG_GROUPS,
       maps: CONFIG_MAPS,
       workModels: CONFIG_WORK_MODELS,
+      workSections: WORK_PAGE_SECTIONS,
       groupCounts: CONFIG_GROUP_COUNTS,
+      centerCount: CONFIG_CENTER_FIELD_COUNT,
+      workCount: WORK_FIELD_COUNT,
       buildPage: buildConfigPage,
+      buildWorkPage,
       helpers: exports.__configHelpers,
     };
     return module.exports;

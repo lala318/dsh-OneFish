@@ -629,6 +629,24 @@ export async function apply(ctx) {
         return;
       }
     }
+    if (pathname === `${API_PREFIX}/work/model-catalog` && req.method === 'GET') {
+      try {
+        json(res, 200, await workTools.modelCatalog());
+      } catch (error) {
+        // 目录读取失败是数据源不可用，不是服务崩溃：保持 200 + unavailable，设置页显示错误与重试。
+        json(res, 200, {
+          ok: false,
+          unavailable: true,
+          error: String(error?.message ?? error),
+          groups: [],
+          routableProviders: [],
+          failures: [],
+          providerCount: 0,
+          modelCount: 0,
+        });
+      }
+      return;
+    }
     if (pathname === `${API_PREFIX}/diagnostics` && req.method === 'GET') {
       json(res, 200, await diagnostics());
       return;
