@@ -48,6 +48,11 @@ assert.equal(loaded.id, 'onefish-core');
 const { exports } = loaded;
 assert.equal(typeof exports.apply, 'function');
 assert.equal(typeof exports.OneFishCoreSection, 'function');
+// 配置中心元数据 / 纯视图随 loader 导出，供测试自动核对 120 个叶子。
+assert.equal(Array.isArray(exports.__configFields), true);
+assert.equal(exports.__configFields.length, 120);
+assert.equal(Array.isArray(exports.__configGroups), true);
+assert.equal(typeof exports.__buildConfigPage, 'function');
 
 const injected = [];
 const registers = [];

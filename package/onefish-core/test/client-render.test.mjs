@@ -5,11 +5,13 @@
  * 做法：用一个极小的 React 替身，按 useState 的声明顺序注入假数据，
  * 然后切换 tab 值再渲染。这不能替代浏览器验收，但能挡住「某个页签一进就白屏」这类错误。
  *
- * ⚠️ 如果 client.js 里 useState 的顺序/数量变了，这里的 SENTINEL 顺序要同步改。
+ * ⚠️ 如果 client.js 里 useState 的顺序/数量变了，这里的 seedFor 顺序要同步改。
+ * 配置中心的逐分组渲染 / 覆盖核对在 client-config.test.mjs 里做。
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { normalizeConfig } from '../lib/core/domain/config.js';
 
 let seed = [];
 let hookIndex = 0;
@@ -55,24 +57,12 @@ const memories = [
   { id: "m1", tier: "core", kind: "commit", text: "一条核心记忆", importance: 5 },
   { id: "m2", tier: "active", kind: "fact", text: "一条普通记忆", importance: 3 },
 ];
-const config = {
+// 用真实 normalizeConfig 生成完整配置形状，避免假 fixture 漏段/带弃用键。
+const config = normalizeConfig({
   rolloverHour: 4,
-  preset: "onefish-core",
-  titlePrefix: "OneFish",
-  workspaceTitle: "onefish",
   workspacePath: "C:/ws",
-  bootMaxChars: 5000,
-  personaMaxChars: 2000,
-  digestMaxChars: 1200,
-  historyPageMessages: 200,
-  historyMaxPages: 50,
-  autoConsolidate: true,
-  consolidateOnBootstrap: true,
-  timestamp: { enabled: true },
-  recall: { enabled: true, topK: 3, minScore: 0.6, lexicalMinScore: 0.35, minRelevance: 0.4, timeoutMs: 600, maxChars: 600, minQueryChars: 6, maxQueryChars: 800, skipFirstTurn: true, skipPrefixes: ["【空闲】"] },
-  embedding: { runtimeDir: "", modelDir: "" },
-  idleClock: { enabled: false, checkIntervalMs: 300000, minIdleMs: 600000, scaleHours: 3, shape: 2, cooldownMinMs: 2700000, cooldownMaxMs: 5400000 },
-};
+  recall: { topK: 3 },
+});
 const idle = { enabled: false, active: true, idleMs: 15 * 60000, firedToday: 0, config: config.idleClock };
 const sessions = {
   active: { sessionId: "s-1", bootPackAt: 1 },
@@ -93,7 +83,7 @@ const diagnostics = {
   summary: { pass: 1, warn: 1, fail: 1 },
 };
 
-// 与 client.js 里 useState 的声明顺序一一对应。
+// 与 client.js 里 useState 的声明顺序一一对应（当前共 36 个）。
 function seedFor(tabName) {
   return {
     0: tabName,        // tab
@@ -124,8 +114,14 @@ function seedFor(tabName) {
     25: "",            // idlePreview
     26: sessions,      // sessions
     27: "",            // bootPreview
-    28: "",            // consolidateDay
-    29: [],            // bootstrapActions
+    28: null,          // bootYesterday
+    29: "",            // consolidateDay
+    30: [],            // bootstrapActions
+    31: "basic",       // configGroup
+    32: "",            // configSearch
+    33: {},            // configListDrafts
+    34: {},            // configMapNew
+    35: "",            // configModelName
   };
 }
 
@@ -185,9 +181,16 @@ assert.ok(diagText.includes("DSH 会话适配器"), "自检应列出会话适配
 assert.ok(diagText.includes("不可用"), "自检应显示失败详情");
 
 const cfgText = flattenText(renderTab("config")).join(" ");
-assert.ok(cfgText.includes("每轮记忆召回"), "配置页应有召回小节");
-assert.ok(cfgText.includes("向量模型"), "配置页应有向量模型小节");
-assert.ok(cfgText.includes("日摘要补全超时"), "配置页应有日摘要补全超时字段");
+assert.ok(cfgText.includes("配置中心"), "配置页应是配置中心");
+assert.ok(cfgText.includes("配置文件：C:/data/config.json"), "配置页应显示配置文件路径");
+assert.ok(cfgText.includes("基础与容量"), "配置页默认显示基础与容量分组");
+assert.ok(cfgText.includes("日切小时"), "配置页应显示基础字段");
+assert.ok(cfgText.includes("每轮召回") && cfgText.includes("开机包") && cfgText.includes("写入与记忆"), "配置页应有主题导航");
+assert.ok(cfgText.includes("日终整理与质量") && cfgText.includes("工作会话") && cfgText.includes("向量模型"), "配置页应列出全部主题入口");
+assert.ok(cfgText.includes("空闲钟") && cfgText.includes("components"), "配置页应说明空闲钟与 components 的归属");
+assert.ok(cfgText.includes("已与磁盘一致"), "未改动时应显示已与磁盘一致");
+assert.ok(!cfgText.includes("加载中"), "配置数据就绪时不应显示加载中");
+assert.ok(!cfgText.includes("recall.minScore"), "弃用键 recall.minScore 不应出现在配置页");
 
 const memoryText = flattenText(renderTab("memory")).join(" ");
 assert.ok(memoryText.includes("一条核心记忆"), "记忆页应列出条目");

@@ -104,6 +104,928 @@ window.__ModuleLoader__.load({
       return { ...(root || {}), [head]: setPath((root || {})[head] || {}, rest.join("."), value) };
     }
 
+    function getPath(root, path) {
+      let cur = root;
+      for (const key of String(path).split(".")) {
+        if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+        cur = cur[key];
+      }
+      return cur;
+    }
+
+    function isPlainObject(value) {
+      return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+    }
+
+    /** 结构相等：对象键顺序无关，数组顺序有关。dirty 判断用它，避免键顺序制造假 dirty。 */
+    function deepEqual(a, b) {
+      if (a === b) return true;
+      if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+      if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+        return a.every((item, index) => deepEqual(item, b[index]));
+      }
+      const keysA = Object.keys(a);
+      const keysB = Object.keys(b);
+      if (keysA.length !== keysB.length) return false;
+      return keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && deepEqual(a[key], b[key]));
+    }
+
+    // ── 配置中心：字段表、分组与纯编辑工具 ─────────────────────────
+    // 字段表是配置页的唯一真相；默认值与范围必须和 lib/core/domain/config.js 的
+    // DEFAULT_CONFIG / normalize* 一致（test/client-config.test.mjs 逐叶核对）。
+    // idleClock 的 7 个叶子由「空闲钟」页签编辑，不在本表重复；components 是动态组件配置，
+    // 没有固定叶子，归「组件」页签只读展示，这里不为它硬造字段。
+    const F = {
+      int(path, label, def, min, max, step, hint, extra = {}) {
+        const field = { path, label, hint, type: "int", default: def, min, step, ...extra };
+        if (max !== null && max !== undefined) field.max = max;
+        return field;
+      },
+      num(path, label, def, min, max, step, hint, extra = {}) {
+        return { path, label, hint, type: "number", default: def, min, max, step, ...extra };
+      },
+      bool(path, label, def, hint, extra = {}) {
+        return { path, label, hint, type: "bool", default: def, ...extra };
+      },
+      str(path, label, def, hint, extra = {}) {
+        return { path, label, hint, type: "string", default: def, ...extra };
+      },
+      select(path, label, def, options, hint, extra = {}) {
+        return { path, label, hint, type: "select", default: def, options, ...extra };
+      },
+      list(path, label, def, list, hint, extra = {}) {
+        return { path, label, hint, type: "list", default: def, list, ...extra };
+      },
+    };
+
+    // 范围的唯一来源：lib/core/domain/config.js 的 clampInt / clampNumber / normalizeStringList /
+    // normalizeWorkModels。step 只是 number 输入框的步进提示，后端不按 step 取整。
+    const CONFIG_FIELDS_BASE = [
+      // 基础与容量
+      F.int("rolloverHour", "日切小时", 4, 0, 23, 1, "每天过了这个整点，日会话与记忆归档算作新的一天。", { unit: "点" }),
+      F.str("preset", "主预设", "onefish-core", "OneFish 主会话使用的 DSH preset 名；留空会回退默认值。", { placeholder: "onefish-core" }),
+      F.str("titlePrefix", "标题前缀", "OneFish", "日会话与摘要标题使用的前缀；留空会回退默认值。"),
+      F.str("workspaceTitle", "工作区标题", "onefish", "日会话所在的 DSH 工作区显示名；留空会回退默认值。"),
+      F.str("workspacePath", "工作区路径", "", "日会话落盘到哪个 DSH 工作区；留空使用默认位置。", { placeholder: "留空用默认", wide: true }),
+      F.int("bootMaxChars", "开机包总字数上限", 6000, 1000, 12000, 100, "每轮开场注入的上下文总预算；太大挤占模型上下文。", { unit: "字" }),
+      F.int("personaMaxChars", "人格卡字数上限", 2000, 200, 6000, 100, "保存人格卡时允许的最大字数。", { unit: "字" }),
+      F.int("digestMaxChars", "日摘要字数上限", 1200, 200, 4000, 100, "日终生成摘要时的长度上限。", { unit: "字" }),
+      F.int("historyPageMessages", "历史单页消息数", 200, 1, 1000, 1, "会话历史每页加载的消息条数；交给 DSH 会话适配器。", { unit: "条" }),
+      F.int("historyMaxPages", "历史最多页数", 50, 1, 200, 1, "历史最多加载多少页；调大能回看更久，也占用更多资源。", { unit: "页" }),
+      F.bool("autoConsolidate", "会话归档时自动整理", true, "开启后，日会话归档时自动跑日终整理；关闭就全靠手动。"),
+      F.bool("consolidateOnBootstrap", "启动时补整理", true, "开启后，插件启动会补整理昨天尚未整理的日会话。"),
+      F.bool("timestamp.enabled", "注入当前时间", true, "每轮给模型注入当前时间戳；关闭后模型不知道现在几点。"),
+      // 开机包
+      F.bool("bootMemory.enabled", "启用开机包记忆池", true, "每轮开场注入【长期记忆】单块（core + active 合成一个池）。"),
+      F.int("bootMemory.maxItems", "开机包记忆池条数上限", 22, 1, 200, 1, "开机包记忆池最多选入多少条。", { unit: "条" }),
+      F.int("bootMemory.maxChars", "开机包记忆池字数上限", 2700, 100, 100000, 100, "开机包记忆池的总字数预算。", { unit: "字" }),
+      F.bool("bootMemory.topicDedupe", "同 topic 去重", true, "五类稳定事实（canon / preference / commitment / open_loop / decision）同 topic 只保留现行版。"),
+      // 每轮召回
+      F.bool("recall.enabled", "启用每轮自动召回", true, "每轮对话自动检索并注入相关记忆；关闭后不再自动召回。"),
+      F.select("recall.mode", "召回运行模式", "enforce", [
+        { value: "enforce", label: "enforce · 注入召回结果" },
+        { value: "shadow", label: "shadow · 只记录，不注入" },
+        { value: "off", label: "off · 关闭召回" },
+      ], "enforce 真正注入；shadow 只记录本来会选什么；off 关闭每轮自动召回。"),
+      F.int("recall.topK", "每轮最多召回条数", 3, 1, 6, 1, "每轮自动召回最多注入几条记忆。", { unit: "条" }),
+      F.int("recall.maxChars", "召回整段字数上限", 600, 100, 4000, 50, "所有召回条目合计的字符预算。", { unit: "字" }),
+      F.int("recall.maxItemChars", "单条召回最多字数", 1200, 100, 8000, 50, "每条被召回记忆展示时最多保留多少字，超出截断。", { unit: "字" }),
+      F.int("recall.timeoutMs", "召回检索超时", 600, 100, 5000, 50, "检索超过这个时间就放弃本轮召回，安静跳过，不阻塞对话。", { unit: "毫秒" }),
+      F.int("recall.maxQueryChars", "查询文本最大长度", 800, 100, 4000, 50, "当前用户消息超过这个长度时，只用前这么多字参与召回检索。", { unit: "字" }),
+      F.int("recall.minContentChars", "参与召回的最短正文", 3, 1, 200, 1, "正文短于这个字数的记忆不参与自动召回（避免“嗯”“好”这类内容）。", { unit: "字" }),
+      F.list("recall.socialWords", "社交句词表", [
+        "早上好", "早安", "你好", "在吗", "晚上好", "晚安", "嗯", "哦", "好", "好的",
+        "行", "可以", "收到", "谢谢", "哈哈", "没问题",
+      ], { maxItems: 80, maxChars: 40 }, "整句只由这些词和语气词组成时视为社交句，硬跳过召回。", { placeholder: "用逗号或换行分隔，例如：早上好, 你好, 在吗", wide: true }),
+      F.list("recall.addressWords", "称呼词", [], { maxItems: 80, maxChars: 40 }, "角色名会自动带入；这里补充常用昵称或称呼词，避免把称呼当召回证据。", { placeholder: "留空；用逗号或换行分隔，例如：鱼鱼, 咕咕", wide: true }),
+      F.list("recall.socialParticles", "语气词", ["呀", "啊", "呢", "吧", "啦", "嘛", "哈", "哟", "喔"], { maxItems: 80, maxChars: 10 }, "判断社交句时忽略的语气词，不参与召回检索。", { placeholder: "用逗号或换行分隔，例如：呀, 啊, 呢", wide: true }),
+      F.int("recall.socialMaxChars", "社交句最大长度", 20, 1, 200, 1, "整句长度不超过此值且只含社交词/语气词时，按社交句跳过召回。", { unit: "字" }),
+      F.int("recall.contextTurns", "召回查询上下文轮数", 2, 0, 10, 1, "生成召回查询时带上前面多少轮对话；0 表示只看当前消息。", { unit: "轮" }),
+      F.int("recall.contextMaxChars", "召回上下文最大字数", 300, 20, 4000, 10, "拼进召回查询的上下文总字数上限。", { unit: "字" }),
+      F.num("recall.semanticMinCos", "纯语义召回门槛", 0.72, 0, 1, 0.01, "语义相似度（cosine）低于此值不选入召回；越大越严格。"),
+      F.num("recall.dualChannelSemanticMinCos", "双通道语义下限", 0.55, 0, 1, 0.01, "词面 + 语义双通道都命中时，语义分仍不得低于此值。"),
+      F.num("recall.lexicalMinScore", "词面召回门槛", 0.55, 0, 1, 0.01, "词面匹配分（IDF 加权）低于此值不算命中。"),
+      F.num("recall.topicMatchMinSemantic", "topic 命中时的语义下限", 0.67, 0, 1, 0.01, "通过 topic 命中候选时，语义分至少达到此值才收下。"),
+      F.int("recall.semanticGuardMinAnchors", "纯语义门的锚点数下限", 2, 0, 50, 1, "纯语义通道要求命中至少这么多锚点；与「词面下限」二选一满足即可，0 表示关闭锚点这一侧。", { unit: "个" }),
+      F.num("recall.semanticGuardMinLexical", "纯语义门的词面下限", 0.15, 0, 1, 0.01, "纯语义通道的另一道护栏：词面分达到此值也可放行，与锚点数二选一。"),
+      F.num("recall.topicMatchTagMaxShare", "泛化 tag 出现率上限", 0.05, 0, 1, 0.01, "某个 tag 在 active core+active 池中的出现率超过此值时，不再作为 topicMatch 证据；1 表示不启用该过滤。"),
+      F.num("recall.lexicalOnlyMinScore", "向量缺失时的词面门槛", 0.65, 0, 1, 0.01, "向量通道不可用、只能靠词面召回时使用的更严格门槛。"),
+      F.bool("recall.excludeBootMemory", "排除开机包已注入条目", true, "已经出现在本轮开机包里的记忆，本会话不再重复召回。"),
+      F.int("recall.repeatCooldownTurns", "同一记忆重复冷却轮数", 12, 0, 1000, 1, "同一条记忆被召回后，至少隔这么多轮才会再次召回；0 表示不冷却。", { unit: "轮" }),
+      F.bool("recall.skipFirstTurn", "首轮不召回", true, "每个会话的第一轮不自动召回，避免开场就塞记忆。"),
+      F.list("recall.skipPrefixes", "跳过召回的前缀", ["【空闲】", "【开机包】", "【记忆召回】"], { maxItems: 10, maxChars: 60 }, "当前消息以这些前缀开头时直接跳过本轮召回，例如系统注入块。", { placeholder: "例如：【空闲】, 【开机包】, 【记忆召回】", wide: true }),
+      F.num("recall.worklogBoost", "工作记录条目附加分", -0.05, -1, 1, 0.01, "工作记录类记忆在排序分上的附加分；负数降低优先级，不会越过证据门。"),
+      // 写入前候选
+      F.bool("writePreflight.enabled", "启用写前候选工具", true, "提供只读的 memory_preflight 工具，写记忆前先看相似旧条和同 topic 历史。"),
+      F.int("writePreflight.limit", "每类候选条数上限", 20, 1, 100, 1, "语义、词面、topic 历史每类最多返回多少条候选。", { unit: "条" }),
+      F.num("writePreflight.minSemantic", "写前候选语义门槛", 0.55, 0, 1, 0.01, "相似候选的语义 cosine 低于此值不列出。"),
+      F.num("writePreflight.minLexical", "写前候选词面门槛", 0.4, 0, 1, 0.01, "相似候选的词面分低于此值不列出。"),
+      F.bool("writePreflight.includeTopicHistory", "包含同 topic 历史", true, "写前候选里附上同 topic 已失效 / 被取代的旧条历史。"),
+      F.int("writePreflight.timeoutMs", "写前候选检索超时", 2000, 100, 30000, 100, "相似候选检索超过这个时间就尽量返回已完成的部分，不阻塞写入。", { unit: "毫秒" }),
+      F.int("writePreflight.maxChars", "写前候选总字数上限", 12000, 100, 200000, 500, "memory_preflight 返回候选的总字数预算。", { unit: "字" }),
+      // 记忆容量与相似门禁
+      F.int("memory.activeMaxEntries", "active 层条数配额", 1200, 1, 10000000, 100, "active 记忆最多保留多少条；超出后新写入会被配额门禁挡住。", { unit: "条" }),
+      F.int("memory.activeMaxChars", "active 层字数配额", 240000, 1, 100000000, 1000, "active 记忆正文总字数最多多少；超出后新写入会被配额门禁挡住。", { unit: "字" }),
+      F.int("memory.systemHalfLifeDays", "系统条目固定半衰期", 365, -1, null, 1, "worklog 等系统条目的半衰期天数：正整数，或 -1 表示永不衰减；0 或其他非正整数会回退默认 365。", { unit: "天", rangeText: "正整数或 -1（-1 = 永不衰减）" }),
+      F.int("memory.similarity.topK", "写入相似候选条数", 5, 1, 30, 1, "写入 / update / supersede 判定时，每通道最多取多少条相似候选。", { unit: "条" }),
+      F.num("memory.similarity.vectorMinCos", "写入判定语义门槛", 0.62, 0, 1, 0.01, "向量相似 cosine 低于此值不算相似候选。"),
+      F.num("memory.similarity.lexicalMinScore", "写入判定词面门槛", 0.5, 0, 1, 0.01, "词面相似分低于此值不算相似候选。"),
+      F.int("memory.retrieval.candidateK", "共享候选引擎每通道上限", 20, 1, 200, 1, "共享检索每通道（向量 / 词面 / topic）最多取多少条候选，再交给各用途筛选。", { unit: "条" }),
+      F.select("memory.writeGate.updateSupersede", "正文变更写入闸门", "enforce", [
+        { value: "enforce", label: "enforce · 命中候选即拦截" },
+        { value: "shadow", label: "shadow · 只记录，不拦截" },
+        { value: "off", label: "off · 关闭门禁" },
+      ], "控制 update / supersede 改正文前的相似候选门禁；只影响这两类正文变更。"),
+      // 整理批量与质量
+      F.int("memory.reviewBatchLimit", "每批到期复审条数", 20, 1, 200, 1, "每批最多交付多少条到期的复审项（按到期时间排序）。", { unit: "条" }),
+      F.int("memory.manifestTopicLimit", "整理清单 topic 候选上限", 40, 1, 500, 1, "整理清单里既有 topic 候选最多列多少条。", { unit: "条" }),
+      F.int("memory.manifestRelatedLimit", "整理清单相关旧条上限", 30, 1, 200, 1, "整理清单里相关旧条最多列多少条。", { unit: "条" }),
+      F.int("memory.manifestDuplicateLimit", "整理清单重复/冲突候选上限", 20, 1, 200, 1, "整理清单里重复或冲突候选最多列多少条。", { unit: "条" }),
+      F.int("memory.applyMaxOps", "单次 apply_ops 最大条数", 50, 1, 200, 1, "一次 memory_apply_ops 最多接受多少条操作。", { unit: "条" }),
+      F.int("memory.consolidation.completionTimeoutMs", "日摘要补全超时", 600000, 60000, 1800000, 1000, "日终摘要那一次模型补全的超时；分类、结论与整理分身的超时不受此项影响。", { unit: "毫秒" }),
+      F.int("memory.quality.periodDays", "新 topic / 拒绝统计窗口", 0, 0, 3650, 1, "质量报告统计新 topic 与同 topic 拒绝的时间窗口（天）；0 = 全部历史。日终报告固定按当天 1 天。", { unit: "天" }),
+      F.int("memory.quality.duplicateSeedLimit", "近重复向量抽样上限", 12, 0, 200, 1, "用向量找近重复时最多抽多少条 active 作为种子；0 = 只用词面粗筛、不跑向量。", { unit: "条" }),
+      F.int("memory.quality.duplicateListLimit", "明细列表条数上限", 20, 1, 200, 1, "质量报告里近重复、冲突等明细最多列多少条。", { unit: "条" }),
+      F.int("memory.quality.warnNearDuplicateStrong", "近重复（强）告警阈值", 100, 0, 10000000, 1, "强近重复的条数超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      F.int("memory.quality.warnNearDuplicateWeak", "近重复（弱）告警阈值", 200, 0, 10000000, 1, "弱近重复的条数超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      F.int("memory.quality.warnNewTopics", "新增 topic 数告警阈值", 100, 0, 10000000, 1, "统计窗口内新 topic 数超过此阈值时告警（0 = 不告警）。", { unit: "个" }),
+      F.int("memory.quality.warnSameTopicRejected", "同 topic 候选被拒告警阈值", 50, 0, 10000000, 1, "同 topic 候选被拒次数超过此阈值时告警（0 = 不告警）。", { unit: "次" }),
+      F.int("memory.quality.warnConflicts", "同 topic 冲突组告警阈值", 10, 0, 10000000, 1, "五类稳定事实中同 topic 冲突组数量超过此阈值时告警（0 = 不告警）。", { unit: "组" }),
+      F.int("memory.quality.warnOverdueOpenLoops", "超期未闭合事项告警阈值", 50, 0, 10000000, 1, "超期 open_loop 总数（含缺 reviewAt）超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      F.int("memory.quality.warnMissingReviewAt", "缺 reviewAt 的未闭合事项阈值", 10, 0, 10000000, 1, "open_loop 缺少 reviewAt 的数量超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      F.num("memory.quality.warnActiveEntryRatio", "active 条数配额占比阈值", 0.9, 0, 1, 0.01, "active 条数占条数配额的比例超过此阈值时告警（0–1）。"),
+      F.num("memory.quality.warnActiveCharRatio", "active 字数配额占比阈值", 0.9, 0, 1, 0.01, "active 字数占字数配额的比例超过此阈值时告警（0–1）。"),
+      F.int("memory.quality.warnReviewDue", "复审到期数量阈值", 100, 0, 10000000, 1, "已到复审时间的记忆条数超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      F.int("memory.quality.warnDormant", "休眠记忆数量阈值", 500, 0, 10000000, 1, "状态为 dormant 的记忆条数超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      F.int("memory.quality.warnPending", "待主人裁决数量阈值", 20, 0, 10000000, 1, "等待主人裁决的 pending 项数量超过此阈值时告警（0 = 不告警）。", { unit: "条" }),
+      // 工作会话
+      F.bool("work.enabled", "启用工作会话工具", true, "关闭后 OneFish 看不到 work_* 派工工具（只保留 work_log），也不能再派工。"),
+      F.str("work.preset", "工作会话预设", "onefish-work", "派出的工作会话使用的 DSH preset 名；留空回退默认。只影响之后新建的工作会话。", { placeholder: "onefish-work" }),
+      F.str("work.defaultCwd", "默认工作目录", "", "work_start 未指定 cwd 时的默认目录；留空使用 ~/.dsh/OneFish-work（不存在会自动创建）。", { placeholder: "留空 = ~/.dsh/OneFish-work", wide: true }),
+      F.int("work.maxActive", "最多并行工作会话数", 2, 1, 5, 1, "同时允许活跃的工作会话数量上限。", { unit: "个" }),
+      F.int("work.resultMaxChars", "默认结果返回字数", 1200, 200, 4000, 100, "完成通知、work_status 等返回助手输出时的默认截断字数；完整输出仍会落盘。", { unit: "字" }),
+      F.int("work.waitMaxMs", "work_status 最长等待", 90000, 5000, 90000, 1000, "work_status 传入 waitMs 时允许等待的上限（实际等待取 min(请求值, 此值)）。", { unit: "毫秒" }),
+      F.bool("work.notifyOwner", "完成后通知主人", true, "工作会话一个 turn 结束后，把结果摘要 followup 通知当前日会话；关掉后不主动通知。"),
+      F.str("work.defaultModel", "默认模型", "", "work_start 未指定模型时使用的兜底：一般填 work.models 里的档位名（quick / deep）；留空跟随全局默认模型。填非档位名会按精确模型 id 处理，需要同时提供 provider。", { placeholder: "留空 = 跟随全局默认模型", wide: true }),
+      // 向量模型
+      F.str("embedding.runtimeDir", "向量运行时目录", "", "ONNX 嵌入运行时目录；留空按 DSH 缓存目录等默认位置查找（首选 ~/.dsh/cache/onefish/runtime/onnx-embed）。", { placeholder: "留空 = 默认缓存目录", wide: true }),
+      F.str("embedding.modelDir", "向量模型目录", "", "嵌入模型目录（含 model.onnx / vocab.txt / tokenizer_config.json）；留空使用运行时目录下的 model。", { placeholder: "留空 = <运行时目录>/model", wide: true }),
+    ];
+
+    const CONFIG_MAP_SPECS = [
+      {
+        path: "recall.kindBoost",
+        shortLabel: "召回 kind 加权",
+        title: "按记忆 kind 加权（kindBoost）",
+        desc: "排序分上的 kind 附加权重：0–1，越大越靠前；只影响排序，不越过证据门。默认键固定保留，可增删自定义键；清空一个自定义键即删除该键。",
+        min: 0, max: 1, step: 0.01, newValue: 0,
+        addPlaceholder: "新增 kind，例如 preference",
+        keys: [
+          { key: "commitment", label: "承诺", default: 0.05 },
+          { key: "open_loop", label: "未闭合事项", default: 0.05 },
+        ],
+      },
+      {
+        path: "bootMemory.priorityByTopicCategory",
+        shortLabel: "开机包 topic 优先级",
+        title: "按 topicCategory 的优先级（priorityByTopicCategory）",
+        desc: "开机包选记忆时按 topicCategory 取权重：0–1，越大越先入选。默认键由服务端固定保留并自动补齐，可追加自定义键；删除只对自定义键生效。",
+        min: 0, max: 1, step: 0.01, newValue: 0.5,
+        addPlaceholder: "新增 topicCategory，例如 project",
+        keys: [
+          { key: "commitment", label: "承诺", default: 1.0 },
+          { key: "open_loop", label: "未闭合事项", default: 1.0 },
+          { key: "canon", label: "设定 / 正典", default: 0.8 },
+          { key: "preference", label: "偏好", default: 0.8 },
+          { key: "decision", label: "决定", default: 0.8 },
+          { key: "fact", label: "事实", default: 0.6 },
+          { key: "relation", label: "关系", default: 0.5 },
+          { key: "event", label: "事件", default: 0.5 },
+          { key: "emotion", label: "情绪", default: 0.5 },
+          { key: "scenario", label: "场景", default: 0.5 },
+          { key: "meme", label: "梗", default: 0.4 },
+          { key: "slang", label: "黑话", default: 0.4 },
+          { key: "other", label: "其他", default: 0.4 },
+        ],
+      },
+      {
+        path: "bootMemory.priorityByKindFallback",
+        shortLabel: "开机包 kind 兜底优先级",
+        title: "按 kind 的兜底优先级（priorityByKindFallback）",
+        desc: "没有命中 topicCategory 时按 kind 取兜底权重：0–1，越大越先入选。默认键由服务端固定保留并自动补齐，可追加自定义键。",
+        min: 0, max: 1, step: 0.01, newValue: 0.5,
+        addPlaceholder: "新增 kind，例如 project",
+        keys: [
+          { key: "commitment", label: "承诺", default: 1.0 },
+          { key: "open_loop", label: "未闭合事项", default: 1.0 },
+          { key: "preference", label: "偏好", default: 0.8 },
+          { key: "fact", label: "事实", default: 0.6 },
+          { key: "relation", label: "关系", default: 0.5 },
+          { key: "meme", label: "梗", default: 0.4 },
+          { key: "slang", label: "黑话", default: 0.4 },
+          { key: "sticker", label: "表情", default: 0.4 },
+          { key: "other", label: "其他", default: 0.4 },
+        ],
+      },
+    ];
+
+    const CONFIG_MAPS = CONFIG_MAP_SPECS.map((spec) => ({
+      ...spec,
+      defaultKeys: spec.keys.map((item) => item.key),
+      keyDefaults: Object.fromEntries(spec.keys.map((item) => [item.key, item.default])),
+    }));
+    const CONFIG_MAP_BY_PATH = Object.fromEntries(CONFIG_MAPS.map((map) => [map.path, map]));
+    const CONFIG_MAP_FIELDS = CONFIG_MAP_SPECS.flatMap((spec) => spec.keys.map((item) => ({
+      path: `${spec.path}.${item.key}`,
+      label: `${spec.shortLabel} · ${item.label}`,
+      hint: spec.desc,
+      type: "number",
+      default: item.default,
+      min: spec.min,
+      max: spec.max,
+      step: spec.step,
+      inMap: spec.path,
+      mapKey: item.key,
+    })));
+
+    const WORK_MODEL_PROPS = [
+      { prop: "provider", label: "提供方 Provider", hint: "模型提供方 id，必填；例如 opencode-go。", placeholder: "opencode-go" },
+      { prop: "model", label: "模型 Model", hint: "模型 id，必填；例如 glm-5.3-flash。", placeholder: "glm-5.3-flash" },
+      { prop: "reasoningEffort", label: "思考档位 reasoningEffort", hint: "可选，例如 low / high / max；留空时配置里不写 reasoningEffort。", placeholder: "留空 = 不指定" },
+    ];
+    const WORK_MODEL_DEFAULT_TIERS = [
+      { name: "quick", provider: "opencode-go", model: "glm-5.3-flash", reasoningEffort: "low" },
+      { name: "deep", provider: "opencode-go", model: "deepseek-v4.1-flash", reasoningEffort: "max" },
+    ];
+    const CONFIG_WORK_MODELS = {
+      path: "work.models",
+      title: "模型档位（work.models）",
+      desc: "work_start 的 model 按档位名取一组 { provider, model, reasoningEffort }。每个档位 provider 与 model 必填，reasoningEffort 可空（空则省略该项，不写进配置）。最多 8 个档位；可新增自定义档位、删除不再用的档位。",
+      max: 8,
+      props: WORK_MODEL_PROPS,
+      defaultTiers: WORK_MODEL_DEFAULT_TIERS,
+      newNamePlaceholder: "新档位名，例如 quick / deep",
+    };
+    const CONFIG_WORK_MODEL_FIELDS = WORK_MODEL_DEFAULT_TIERS.flatMap((tier) => WORK_MODEL_PROPS.map((prop) => ({
+      path: `work.models.${tier.name}.${prop.prop}`,
+      label: `工作档位 ${tier.name} · ${prop.label}`,
+      hint: prop.hint,
+      type: "string",
+      default: tier[prop.prop],
+      inWorkModels: true,
+    })));
+
+    const CONFIG_FIELDS = [...CONFIG_FIELDS_BASE, ...CONFIG_MAP_FIELDS, ...CONFIG_WORK_MODEL_FIELDS];
+    const CONFIG_FIELD_BY_PATH = Object.fromEntries(CONFIG_FIELDS.map((field) => [field.path, field]));
+
+    const CONFIG_GROUPS = [
+      {
+        id: "basic",
+        title: "基础与容量",
+        desc: "日切、工作区、标题与上下文 / 历史容量，以及整理与时间戳开关。",
+        sections: [
+          { id: "basic-day", title: "日切与工作区", desc: "日切决定归档归属，工作区决定日会话落在哪里。", fields: ["rolloverHour", "preset", "titlePrefix", "workspaceTitle", "workspacePath"] },
+          { id: "basic-capacity", title: "容量、历史与整理", desc: "各项字数 / 页数预算，以及自动整理和时间戳开关。", fields: ["bootMaxChars", "personaMaxChars", "digestMaxChars", "historyPageMessages", "historyMaxPages", "autoConsolidate", "consolidateOnBootstrap", "timestamp.enabled"] },
+        ],
+      },
+      {
+        id: "boot",
+        title: "开机包",
+        desc: "会话开始时注入的记忆池与排序权重。",
+        sections: [
+          { id: "boot-main", title: "开机包与记忆池", desc: "把 core + active 记忆合成一个池、单块【长期记忆】注入；条数与字数是两条上限。", fields: ["bootMemory.enabled", "bootMemory.maxItems", "bootMemory.maxChars", "bootMemory.topicDedupe"] },
+          { id: "boot-topic-priority", title: "优先级：topicCategory", fields: [], maps: ["bootMemory.priorityByTopicCategory"] },
+          { id: "boot-kind-priority", title: "兜底优先级：kind", fields: [], maps: ["bootMemory.priorityByKindFallback"] },
+        ],
+      },
+      {
+        id: "recall",
+        title: "每轮召回",
+        desc: "每轮从长期记忆里挑选与当前话语相关的片段；宁可少，不要噪声。",
+        sections: [
+          { id: "recall-main", title: "开关与总预算", desc: "先看开关、模式和总预算，再看证据门。", fields: ["recall.enabled", "recall.mode", "recall.topK", "recall.maxChars", "recall.maxItemChars", "recall.timeoutMs", "recall.maxQueryChars", "recall.minContentChars"] },
+          { id: "recall-gate", title: "证据门与阈值", desc: "语义余弦与词面分都是 0–1；纯语义通道还需要锚点数或词面分任一护栏达标。阈值越高越严格。", fields: ["recall.semanticMinCos", "recall.dualChannelSemanticMinCos", "recall.lexicalMinScore", "recall.topicMatchMinSemantic", "recall.semanticGuardMinAnchors", "recall.semanticGuardMinLexical", "recall.topicMatchTagMaxShare", "recall.lexicalOnlyMinScore"] },
+          { id: "recall-query", title: "查询、社交过滤与上下文", desc: "社交句和指定前缀会直接跳过召回；词表用逗号或换行分隔，失焦后会把显示整理成标准逗号列表。", fields: ["recall.socialWords", "recall.addressWords", "recall.socialParticles", "recall.socialMaxChars", "recall.contextTurns", "recall.contextMaxChars", "recall.excludeBootMemory", "recall.skipPrefixes", "recall.skipFirstTurn", "recall.repeatCooldownTurns"] },
+          { id: "recall-boost", title: "记忆类型加权", desc: "只影响排序分，不越过证据门；kindBoost 默认键固定，可增删自定义键。", fields: ["recall.worklogBoost"], maps: ["recall.kindBoost"] },
+        ],
+      },
+      {
+        id: "memory",
+        title: "写入与记忆",
+        desc: "写入前候选、active 层容量、相似候选与写入闸门。",
+        sections: [
+          { id: "write-preflight", title: "写前候选（memory_preflight）", desc: "只读候选，帮模型在写入前看到相似旧条与同 topic 历史。", fields: ["writePreflight.enabled", "writePreflight.limit", "writePreflight.minSemantic", "writePreflight.minLexical", "writePreflight.includeTopicHistory", "writePreflight.timeoutMs", "writePreflight.maxChars"] },
+          { id: "memory-quota", title: "active 层容量与系统半衰期", desc: "active 层有总条数与总字数配额；worklog 等系统条目用固定半衰期，不交给模型判。", fields: ["memory.activeMaxEntries", "memory.activeMaxChars", "memory.systemHalfLifeDays"] },
+          { id: "memory-gates", title: "相似候选与写入闸门", desc: "相似候选用于写入判定；updateSupersede 只控制修改正文的 update / supersede。", fields: ["memory.similarity.topK", "memory.similarity.vectorMinCos", "memory.similarity.lexicalMinScore", "memory.retrieval.candidateK", "memory.writeGate.updateSupersede"] },
+        ],
+      },
+      {
+        id: "quality",
+        title: "日终整理与质量",
+        desc: "清单驱动整理的批量上限、日终补全超时，以及质量报告的取样与告警阈值。",
+        sections: [
+          { id: "quality-limits", title: "整理批量与日终补全", desc: "每批整理入口的条数上限，以及日终摘要补全超时。", fields: ["memory.reviewBatchLimit", "memory.manifestTopicLimit", "memory.manifestRelatedLimit", "memory.manifestDuplicateLimit", "memory.applyMaxOps", "memory.consolidation.completionTimeoutMs"] },
+          { id: "quality-window", title: "质量报告：统计窗口与取样", desc: "质量报告只读、只告警；窗口与取样只影响统计口径，不自动清理、合并或改状态。", fields: ["memory.quality.periodDays", "memory.quality.duplicateSeedLimit", "memory.quality.duplicateListLimit"] },
+          { id: "quality-thresholds", title: "质量报告：告警阈值", desc: "指标超过阈值才告警；计数类阈值设为 0 表示不告警。比例阈值是 0–1 的占比。", fields: ["memory.quality.warnNearDuplicateStrong", "memory.quality.warnNearDuplicateWeak", "memory.quality.warnNewTopics", "memory.quality.warnSameTopicRejected", "memory.quality.warnConflicts", "memory.quality.warnOverdueOpenLoops", "memory.quality.warnMissingReviewAt", "memory.quality.warnActiveEntryRatio", "memory.quality.warnActiveCharRatio", "memory.quality.warnReviewDue", "memory.quality.warnDormant", "memory.quality.warnPending"] },
+        ],
+      },
+      {
+        id: "work",
+        title: "工作会话",
+        desc: "OneFish 通过 work_* 工具把需要动手的任务交给独立工作会话；这里配置派工、通知与模型档位。",
+        sections: [
+          { id: "work-main", title: "派工与会话", desc: "控制工作会话的启用、预设、目录、并行数、结果长度、等待上限、通知与默认模型。", fields: ["work.enabled", "work.preset", "work.defaultCwd", "work.maxActive", "work.resultMaxChars", "work.waitMaxMs", "work.notifyOwner", "work.defaultModel"] },
+          { id: "work-models", title: "模型档位（work.models）", desc: CONFIG_WORK_MODELS.desc, fields: [], models: true },
+        ],
+      },
+      {
+        id: "embedding",
+        title: "向量模型",
+        desc: "本地 ONNX 嵌入模型与运行时缓存目录；留空使用默认路径。",
+        sections: [
+          { id: "embedding-main", title: "向量模型与缓存目录", fields: ["embedding.runtimeDir", "embedding.modelDir"] },
+        ],
+      },
+    ];
+    const CONFIG_GROUP_BY_ID = Object.fromEntries(CONFIG_GROUPS.map((group) => [group.id, group]));
+
+    function configGroupStaticCount(group) {
+      let count = 0;
+      for (const section of group.sections || []) {
+        count += (section.fields || []).length;
+        for (const mapPath of section.maps || []) count += (CONFIG_MAP_BY_PATH[mapPath]?.keys.length || 0);
+        if (section.models) count += WORK_MODEL_DEFAULT_TIERS.length * WORK_MODEL_PROPS.length;
+      }
+      return count;
+    }
+    const CONFIG_GROUP_COUNTS = Object.fromEntries(CONFIG_GROUPS.map((group) => [group.id, configGroupStaticCount(group)]));
+
+    // 服务端 applied.live / applied.restart 返回的是顶层 key，这里换成中文。
+    const CONFIG_TOP_LEVEL_LABELS = {
+      timestamp: "时间戳",
+      recall: "每轮召回",
+      bootMemory: "开机包",
+      writePreflight: "写前候选",
+      embedding: "向量模型",
+      idleClock: "空闲钟",
+      components: "组件",
+      memory: "记忆（memory）",
+      work: "工作会话",
+    };
+
+    // ── 配置编辑纯函数（数组草稿 / 模型档位 / 保存补丁） ─────────────
+    function parseListInput(text) {
+      const raw = text === undefined || text === null ? "" : String(text);
+      return raw.split(/[,，\r\n]+/).map((item) => item.trim()).filter((item) => item.length > 0);
+    }
+
+    function formatListInput(value) {
+      if (!Array.isArray(value)) return "";
+      return value.map((item) => String(item ?? "")).filter((text) => text.trim().length > 0).join(", ");
+    }
+
+    function updateListDraft(drafts, path, raw) {
+      const base = isPlainObject(drafts) ? drafts : {};
+      return { ...base, [path]: raw === undefined || raw === null ? "" : String(raw) };
+    }
+
+    function clearListDraft(drafts, path) {
+      if (!isPlainObject(drafts) || !Object.prototype.hasOwnProperty.call(drafts, path)) return isPlainObject(drafts) ? drafts : {};
+      const next = { ...drafts };
+      delete next[path];
+      return next;
+    }
+
+    function getListInputValue(drafts, path, value) {
+      if (isPlainObject(drafts) && Object.prototype.hasOwnProperty.call(drafts, path)) return String(drafts[path] ?? "");
+      return formatListInput(value);
+    }
+
+    /** 对应 normalizeWorkModels：档位名 trim、重名/空名/超过 8 个不添加；新档位从空 provider/model 开始。 */
+    function addWorkModel(models, rawName, max = 8) {
+      const current = isPlainObject(models) ? models : {};
+      const name = String(rawName ?? "").trim();
+      if (!name) return { ok: false, reason: "empty", models: current };
+      if (Object.prototype.hasOwnProperty.call(current, name)) return { ok: false, reason: "duplicate", models: current };
+      if (Object.keys(current).length >= max) return { ok: false, reason: "limit", models: current };
+      return { ok: true, reason: "", models: { ...current, [name]: { provider: "", model: "" } } };
+    }
+
+    function removeWorkModel(models, name) {
+      const current = isPlainObject(models) ? models : {};
+      if (!Object.prototype.hasOwnProperty.call(current, name)) return current;
+      const next = { ...current };
+      delete next[name];
+      return next;
+    }
+
+    /** 空/纯空白的 reasoningEffort 直接删掉 key，和服务端 normalizeWorkModels 的“空 effort 省略”一致。 */
+    function setWorkModelField(models, name, prop, raw) {
+      const current = isPlainObject(models) ? models : {};
+      if (!Object.prototype.hasOwnProperty.call(current, name)) return current;
+      if (prop !== "provider" && prop !== "model" && prop !== "reasoningEffort") return current;
+      const entry = { ...(isPlainObject(current[name]) ? current[name] : {}) };
+      if (prop === "reasoningEffort") {
+        if (String(raw ?? "").trim() === "") delete entry.reasoningEffort;
+        else entry.reasoningEffort = raw;
+      } else {
+        entry[prop] = raw;
+      }
+      return { ...current, [name]: entry };
+    }
+
+    /** 保存一次仍是一个动作；POST body 只带顶层有变化的段，服务端按补丁归一化并回报 applied/warnings。 */
+    function buildConfigPatch(saved, draft) {
+      const before = isPlainObject(saved) ? saved : {};
+      const after = isPlainObject(draft) ? draft : {};
+      const patch = {};
+      const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+      for (const key of keys) {
+        if (!deepEqual(before[key], after[key])) patch[key] = after[key];
+      }
+      return patch;
+    }
+
+    function isConfigDirty(saved, draft) {
+      return !deepEqual(saved, draft);
+    }
+
+    function formatWarningValue(value) {
+      if (value === undefined) return "（未保留）";
+      if (value === null) return "null";
+      if (Array.isArray(value)) return value.length ? `[${value.map((item) => String(item)).join("、")}]` : "（空数组）";
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) return parsed.length ? `[${parsed.map((item) => String(item)).join("、")}]` : "（空数组）";
+            if (parsed && typeof parsed === "object") return trimmed;
+          } catch {}
+        }
+        return `“${value}”`;
+      }
+      if (typeof value === "boolean") return value ? "开" : "关";
+      return String(value);
+    }
+
+    function configPathLabel(path) {
+      const key = String(path ?? "");
+      if (CONFIG_FIELD_BY_PATH[key]) return CONFIG_FIELD_BY_PATH[key].label;
+      const modelMatch = key.match(/^work\.models\.(.+)\.(provider|model|reasoningEffort)$/);
+      if (modelMatch) {
+        const prop = WORK_MODEL_PROPS.find((item) => item.prop === modelMatch[2]);
+        return `工作档位 ${modelMatch[1]} · ${prop ? prop.label : modelMatch[2]}`;
+      }
+      return "未识别的配置项";
+    }
+
+    function configTopLevelLabel(key) {
+      if (CONFIG_TOP_LEVEL_LABELS[key]) return CONFIG_TOP_LEVEL_LABELS[key];
+      if (CONFIG_FIELD_BY_PATH[key]) return CONFIG_FIELD_BY_PATH[key].label;
+      return String(key);
+    }
+
+    /** 把服务端 applied 的顶层 key 数组变中文提示；live 与 restart 分开，不把需重启的写成即时生效。 */
+    function describeConfigApplied(applied) {
+      const live = Array.from(new Set((Array.isArray(applied?.live) ? applied.live : []).map(configTopLevelLabel)));
+      const restart = Array.from(new Set((Array.isArray(applied?.restart) ? applied.restart : []).map(configTopLevelLabel)));
+      const parts = [];
+      if (live.length) parts.push(`已立即生效：${live.join("、")}`);
+      if (restart.length) parts.push(`需重启插件后生效：${restart.join("、")}`);
+      return { live, restart, text: parts.join("；") };
+    }
+
+    function configFieldMetaText(field) {
+      const def = field.type === "bool"
+        ? `默认 ${field.default === false ? "关" : "开"}`
+        : field.type === "list"
+          ? (field.default.length ? `默认 ${field.default.length} 项` : "默认空")
+          : field.type === "string"
+            ? (field.default === "" ? "默认留空" : `默认 “${field.default}”`)
+            : `默认 ${field.default}${field.unit ? ` ${field.unit}` : ""}`;
+      if (field.type === "list") return `最多 ${field.list.maxItems} 项，每项 ≤${field.list.maxChars} 字 · ${def}`;
+      if (field.type === "select") return `${def} · 可选 ${field.options.map((item) => item.value).join(" / ")}`;
+      if (field.type === "int" || field.type === "number") {
+        const range = field.rangeText || (field.min !== undefined && field.max !== undefined
+          ? `范围 ${field.min}–${field.max}${field.unit ? ` ${field.unit}` : ""}（${field.type === "int" ? "整数" : "小数"}）`
+          : "");
+        return `${range ? `${range} · ` : ""}${def}`;
+      }
+      return def;
+    }
+
+    const CFG_STYLE = {
+      field: { display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", minWidth: 0 },
+      code: { fontSize: "10.5px", color: "var(--dsw-alias-label-tertiary)", fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace", wordBreak: "break-all" },
+      hint: { color: "var(--dsw-alias-label-tertiary)", fontSize: "11px", lineHeight: "16px", wordBreak: "break-word" },
+    };
+
+    /**
+     * 纯函数视图：配置中心。主组件只负责状态与 API，测试可以直接传 view 渲染每个分组。
+     * view = { draft, saved, file, busy, warnings, activeGroup, search, listDrafts, mapNew, modelName, handlers }
+     */
+    function buildConfigPage(view = {}) {
+      const v = isPlainObject(view) ? view : {};
+      const draft = isPlainObject(v.draft) ? v.draft : {};
+      const saved = isPlainObject(v.saved) ? v.saved : {};
+      const handlers = isPlainObject(v.handlers) ? v.handlers : {};
+      const call = (name) => (typeof handlers[name] === "function" ? handlers[name] : () => {});
+      const onSetValue = call("onSetValue");
+      const onListInput = call("onListInput");
+      const onListCommit = call("onListCommit");
+      const onMapNewInput = call("onMapNewInput");
+      const onMapAdd = call("onMapAdd");
+      const onModelNameInput = call("onModelNameInput");
+      const onModelAdd = call("onModelAdd");
+      const onSelectGroup = call("onSelectGroup");
+      const onSearch = call("onSearch");
+      const onSave = call("onSave");
+      const onReset = call("onReset");
+      const onGoIdle = call("onGoIdle");
+
+      const busy = String(v.busy || "");
+      const warnings = Array.isArray(v.warnings) ? v.warnings : [];
+      const listDrafts = isPlainObject(v.listDrafts) ? v.listDrafts : {};
+      const mapNew = isPlainObject(v.mapNew) ? v.mapNew : {};
+      const modelName = String(v.modelName ?? "");
+      const activeGroupId = CONFIG_GROUP_BY_ID[v.activeGroup] ? v.activeGroup : CONFIG_GROUPS[0].id;
+      const searchRaw = String(v.search ?? "");
+      const query = searchRaw.trim().toLowerCase();
+      const searching = query.length > 0;
+      const dirty = isConfigDirty(saved, draft);
+
+      function textHit(values) {
+        return values.some((value) => String(value ?? "").toLowerCase().includes(query));
+      }
+
+      function fieldMatches(field) {
+        return Boolean(field) && textHit([field.label, field.path, field.hint]);
+      }
+
+      function mapMatches(map) {
+        if (!map) return false;
+        const values = [map.title, map.desc, map.path, ...map.keys.flatMap((item) => [item.key, item.label])];
+        const raw = getPath(draft, map.path);
+        if (isPlainObject(raw)) values.push(...Object.keys(raw));
+        return textHit(values);
+      }
+
+      function modelsMatch() {
+        const meta = CONFIG_WORK_MODELS;
+        const raw = getPath(draft, meta.path);
+        const values = [meta.title, meta.desc, meta.path, "模型档位", ...meta.props.flatMap((item) => [item.prop, item.label, item.hint])];
+        for (const tier of meta.defaultTiers) values.push(tier.name);
+        if (isPlainObject(raw)) values.push(...Object.keys(raw));
+        return textHit(values);
+      }
+
+      function groupMatches(group) {
+        return textHit([group.title, group.desc]);
+      }
+
+      function sectionMatches(section) {
+        return textHit([section.title, section.desc]);
+      }
+
+      function sectionsForGroup(group) {
+        const out = [];
+        const groupHit = searching && groupMatches(group);
+        for (const section of group.sections || []) {
+          if (!searching || groupHit || sectionMatches(section)) {
+            out.push({ group, section, fields: section.fields || [], maps: section.maps || [], models: Boolean(section.models) });
+            continue;
+          }
+          const fields = (section.fields || []).filter((path) => fieldMatches(CONFIG_FIELD_BY_PATH[path]));
+          const maps = (section.maps || []).filter((path) => mapMatches(CONFIG_MAP_BY_PATH[path]));
+          const models = Boolean(section.models) && modelsMatch();
+          if (fields.length || maps.length || models) out.push({ group, section, fields, maps, models });
+        }
+        return out;
+      }
+
+      function renderFieldHeading(field) {
+        return h("div", { style: { display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap", minWidth: 0 } },
+          h("span", { style: { fontWeight: 500, fontSize: "12.5px" } }, field.label),
+          h("code", { style: CFG_STYLE.code }, field.path));
+      }
+
+      function renderFieldFooter(field) {
+        return h("div", { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+          h("div", { style: CFG_STYLE.hint }, field.hint),
+          h("div", { style: { ...CFG_STYLE.hint, opacity: 0.9 } }, configFieldMetaText(field)),
+          field.type === "list" && Array.isArray(field.default) && field.default.length > 0
+            ? h("details", { style: { fontSize: "11px", color: "var(--dsw-alias-label-tertiary)" } },
+              h("summary", { style: { cursor: "pointer" } }, `默认值（${field.default.length} 项）`),
+              h("div", { style: { marginTop: "3px", lineHeight: "16px", wordBreak: "break-word" } }, formatListInput(field.default)))
+            : null);
+      }
+
+      function renderConfigField(field) {
+        const raw = getPath(draft, field.path);
+        const value = raw === undefined || raw === null ? field.default : raw;
+        const wrapperStyle = { ...CFG_STYLE.field, ...(field.wide ? { gridColumn: "1 / -1" } : {}) };
+
+        if (field.type === "bool") {
+          const checked = raw === undefined || raw === null ? field.default === true : raw !== false;
+          return h("div", { key: field.path, "data-config-field": field.path, style: wrapperStyle },
+            h("label", { style: { display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap", cursor: "pointer", fontSize: "12.5px", fontWeight: 500 } },
+              h("input", {
+                type: "checkbox", checked, "data-config-path": field.path, "aria-label": field.label,
+                onChange: (e) => onSetValue(field.path, e.target.checked),
+              }),
+              h("span", null, field.label),
+              h("code", { style: CFG_STYLE.code }, field.path)),
+            renderFieldFooter(field));
+        }
+
+        let control = null;
+        if (field.type === "select") {
+          const options = field.options || [];
+          const current = options.some((item) => item.value === value) ? value : field.default;
+          control = h("select", {
+            style: { ...C.input, width: "100%" }, value: current, "data-config-path": field.path, "aria-label": field.label,
+            onChange: (e) => onSetValue(field.path, e.target.value),
+          }, options.map((item) => h("option", { key: item.value, value: item.value }, item.label)));
+        } else if (field.type === "int" || field.type === "number") {
+          let shown = "";
+          if (typeof value === "number") shown = Number.isFinite(value) ? value : "";
+          else if (typeof value === "string" && value !== "") shown = value;
+          const numberProps = {
+            style: C.input, type: "number", value: shown,
+            step: field.step === undefined ? 1 : field.step,
+            "data-config-path": field.path, "aria-label": field.label,
+            onChange: (e) => {
+              const rawText = e.target.value;
+              if (rawText === "") { onSetValue(field.path, ""); return; }
+              const n = Number(rawText);
+              onSetValue(field.path, Number.isFinite(n) ? n : rawText);
+            },
+          };
+          if (field.min !== undefined) numberProps.min = field.min;
+          if (field.max !== undefined) numberProps.max = field.max;
+          control = h("input", numberProps);
+        } else if (field.type === "list") {
+          const arrayValue = Array.isArray(value) ? value : Array.isArray(field.default) ? field.default : [];
+          const shown = getListInputValue(listDrafts, field.path, arrayValue);
+          control = h("textarea", {
+            style: { ...C.input, minHeight: "44px", lineHeight: "18px", resize: "vertical" },
+            rows: 2, value: shown,
+            placeholder: field.placeholder || "用逗号或换行分隔",
+            "data-config-path": field.path, "aria-label": field.label,
+            onChange: (e) => onListInput(field.path, e.target.value),
+            onBlur: () => onListCommit(field.path),
+          });
+        } else {
+          const shown = value === undefined || value === null ? "" : String(value);
+          control = h("input", {
+            style: C.input, type: "text", value: shown, placeholder: field.placeholder || "",
+            "data-config-path": field.path, "aria-label": field.label,
+            onChange: (e) => onSetValue(field.path, e.target.value),
+          });
+        }
+        return h("div", { key: field.path, "data-config-field": field.path, style: wrapperStyle },
+          renderFieldHeading(field), control, renderFieldFooter(field));
+      }
+
+      function renderConfigMap(map) {
+        const rawMap = getPath(draft, map.path);
+        const mapObj = isPlainObject(rawMap) ? rawMap : {};
+        const fixedKeys = map.keys.map((item) => item.key);
+        const fixedSet = new Set(fixedKeys);
+        const customKeys = Object.keys(mapObj).filter((key) => !fixedSet.has(key));
+        const rows = [
+          ...map.keys.map((item) => ({
+            key: item.key, label: item.label, defaultValue: item.default,
+            value: mapObj[item.key] !== undefined ? mapObj[item.key] : item.default, fixed: true,
+          })),
+          ...customKeys.map((key) => ({ key, label: "", defaultValue: null, value: mapObj[key], fixed: false })),
+        ];
+        const newRaw = String(mapNew[map.path] ?? "");
+        const newKey = newRaw.trim();
+        const duplicate = Boolean(newKey) && (fixedSet.has(newKey) || Object.prototype.hasOwnProperty.call(mapObj, newKey));
+        const addDisabled = !newKey || duplicate;
+
+        return h("div", { key: map.path, style: { marginTop: "10px", paddingTop: "10px", borderTop: "1px solid var(--dsw-alias-border-l2)" }, "data-config-map": map.path },
+          h("div", { style: { display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap" } },
+            h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, map.title),
+            h("code", { style: CFG_STYLE.code }, map.path)),
+          h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px" } }, map.desc),
+          h("div", { style: { display: "flex", flexDirection: "column", gap: "4px", marginTop: "8px" } },
+            rows.map((row) => h("div", { key: `${map.path}.${row.key}`, style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "2px 0" } },
+              h("span", { style: { minWidth: "150px", fontSize: "12px", display: "inline-flex", alignItems: "baseline", gap: "5px", flexWrap: "wrap" } },
+                h("span", null, row.fixed ? row.label : "自定义键"),
+                h("code", { style: CFG_STYLE.code }, `${map.path}.${row.key}`)),
+              h("input", {
+                type: "number", min: map.min, max: map.max, step: map.step,
+                style: { ...C.input, width: "110px" },
+                value: row.value === undefined || row.value === null ? "" : row.value,
+                "data-config-path": `${map.path}.${row.key}`,
+                "aria-label": `${map.title} ${row.key}`,
+                onChange: (e) => {
+                  const rawText = e.target.value;
+                  let nextValue = "";
+                  if (rawText !== "") { const n = Number(rawText); nextValue = Number.isFinite(n) ? n : rawText; }
+                  onSetValue(map.path, { ...mapObj, [row.key]: nextValue });
+                },
+              }),
+              h("span", { style: CFG_STYLE.hint }, row.fixed ? `默认 ${row.defaultValue}` : "自定义键"),
+              !row.fixed
+                ? h("button", { type: "button", style: C.btnDanger, onClick: () => { const next = { ...mapObj }; delete next[row.key]; onSetValue(map.path, next); } }, "删除")
+                : null)),
+          ),
+          h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "8px" } },
+            h("input", {
+              type: "text", style: { ...C.input, width: "220px" }, value: newRaw,
+              placeholder: map.addPlaceholder || "新键名", "aria-label": `${map.title} 新键名`,
+              onChange: (e) => onMapNewInput(map.path, e.target.value),
+            }),
+            h("button", { type: "button", style: C.btn2, disabled: addDisabled, onClick: () => onMapAdd(map.path) }, "添加键"),
+            h("span", { style: CFG_STYLE.hint }, duplicate
+              ? "该键已存在，直接改对应行的值即可。"
+              : `新增键的初始权重为 ${map.newValue}，添加后还能再改。`))
+        );
+      }
+
+      function renderConfigWorkModels() {
+        const meta = CONFIG_WORK_MODELS;
+        const rawModels = getPath(draft, meta.path);
+        const models = isPlainObject(rawModels) ? rawModels : {};
+        const entries = Object.entries(models);
+        const defaultNames = new Set(meta.defaultTiers.map((tier) => tier.name));
+        const trimmedName = modelName.trim();
+        const duplicateName = Boolean(trimmedName) && Object.prototype.hasOwnProperty.call(models, trimmedName);
+        const atLimit = entries.length >= meta.max;
+        let addReason = "";
+        if (duplicateName) addReason = "该档位名已存在，直接改对应行即可。";
+        else if (atLimit) addReason = `已达到 ${meta.max} 个档位上限，先删一个再加。`;
+        const addDisabled = !trimmedName || Boolean(addReason);
+        const addHint = addReason || `最多 ${meta.max} 个档位；填档位名后添加，新增的档位需要把 provider 与 model 填全。`;
+
+        return h("div", { style: { marginTop: "10px" }, "data-config-work-models": "1" },
+          h("div", { style: { display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap" } },
+            h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, "work.models"),
+            h("span", { style: CFG_STYLE.hint }, `当前 ${entries.length} / ${meta.max} 个档位`)),
+          entries.length === 0
+            ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "6px" } }, "还没有模型档位。添加一个后，work_start 就能按档位名（如 quick / deep）选模型。")
+            : h("div", { style: { display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" } },
+              entries.map(([name, rawEntry]) => {
+                const entry = isPlainObject(rawEntry) ? rawEntry : {};
+                return h("div", { key: name, style: { border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "8px", padding: "8px 10px" } },
+                  h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
+                    h("span", { style: { fontWeight: 600, fontSize: "12.5px" } }, name || "（未命名档位）"),
+                    h("code", { style: CFG_STYLE.code }, `${meta.path}.${name}`),
+                    h("span", { style: { fontSize: "10.5px", color: "var(--dsw-alias-label-tertiary)", border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "999px", padding: "0 6px" } },
+                      defaultNames.has(name) ? "默认档位" : "自定义档位"),
+                    h("span", { style: { flex: "1 1 20px" } }),
+                    h("button", {
+                      type: "button", style: C.btnDanger, "data-remove-model": name,
+                      onClick: () => onSetValue(meta.path, removeWorkModel(models, name)),
+                    }, "删除档位")),
+                  h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: "8px 10px" } },
+                    meta.props.map((prop) => {
+                      const propPath = `${meta.path}.${name}.${prop.prop}`;
+                      const propValue = entry[prop.prop] === undefined || entry[prop.prop] === null ? "" : String(entry[prop.prop]);
+                      return h("label", { key: prop.prop, style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
+                        h("span", { style: { display: "flex", alignItems: "baseline", gap: "5px", flexWrap: "wrap" } },
+                          h("span", { style: { fontWeight: 500 } }, prop.label),
+                          h("code", { style: CFG_STYLE.code }, propPath)),
+                        h("input", {
+                          style: C.input, type: "text", value: propValue, placeholder: prop.placeholder || "",
+                          "data-config-path": propPath, "aria-label": `${name} ${prop.label}`, title: prop.hint,
+                          onChange: (e) => onSetValue(meta.path, setWorkModelField(models, name, prop.prop, e.target.value)),
+                        }));
+                    }))
+                );
+              })),
+          h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "10px" } },
+            h("input", {
+              type: "text", style: { ...C.input, width: "220px" }, value: modelName,
+              placeholder: meta.newNamePlaceholder, "aria-label": "新档位名",
+              onChange: (e) => onModelNameInput(e.target.value),
+            }),
+            h("button", { type: "button", style: C.btn2, disabled: addDisabled, onClick: () => onModelAdd() }, "添加档位"),
+            h("span", { style: CFG_STYLE.hint }, addHint)),
+          h("div", { style: { ...CFG_STYLE.hint, marginTop: "8px" } },
+            `默认档位：${meta.defaultTiers.map((tier) => `${tier.name} → ${tier.provider} / ${tier.model} / ${tier.reasoningEffort}`).join("；")}。`),
+          h("div", { style: { ...CFG_STYLE.hint, marginTop: "4px" } },
+            "提供方 Provider 与模型 Model 必填；思考档位 reasoningEffort 可选（例如 low / high / max），留空时不会写入该项。provider 或 model 没填的档位保存时会被服务端丢弃，并在 warnings 里说明。")
+        );
+      }
+
+      function renderConfigSection(entry) {
+        const { section, fields, maps, models } = entry;
+        if (!fields.length && !maps.length && !models) return null;
+        return h("div", { key: section.id, style: { ...C.card, padding: "12px 14px", marginBottom: "10px" }, "data-config-section": section.id },
+          h("div", { style: { fontWeight: 600, fontSize: "13px" } }, section.title),
+          section.desc ? h("div", { style: { ...CFG_STYLE.hint, marginTop: "3px", lineHeight: "17px" } }, section.desc) : null,
+          fields.length > 0
+            ? h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: "12px 16px", alignItems: "start", marginTop: "10px" } },
+              fields.map((path) => (CONFIG_FIELD_BY_PATH[path] ? renderConfigField(CONFIG_FIELD_BY_PATH[path]) : null)))
+            : null,
+          (maps || []).map((mapPath) => (CONFIG_MAP_BY_PATH[mapPath] ? renderConfigMap(CONFIG_MAP_BY_PATH[mapPath]) : null)),
+          models ? renderConfigWorkModels() : null
+        );
+      }
+
+      function renderWarnings(position) {
+        if (warnings.length === 0) return null;
+        return h("div", { style: { ...C.card, borderColor: "#c98a1b", background: "rgba(201,138,27,.06)", marginBottom: "10px" }, "data-config-warnings": position },
+          h("div", { style: { fontWeight: 600, fontSize: "12.5px", marginBottom: "4px" } }, `保存结果：服务端修正了 ${warnings.length} 项`),
+          h("div", { style: { ...CFG_STYLE.hint, marginBottom: "6px" } },
+            "下面这些值没有按你填的原样保存，已按服务端归一化结果写回；配置文件里的值以返回结果为准。"),
+          h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+            warnings.map((item, index) => {
+              if (typeof item === "string") return h("div", { key: `${position}:${index}`, style: C.warn }, item);
+              const pathText = String(item?.path ?? "");
+              const label = configPathLabel(pathText);
+              const reason = item?.reason ? `；${item.reason}` : "";
+              return h("div", { key: `${position}:${pathText}:${index}`, style: { fontSize: "12px", lineHeight: "18px", wordBreak: "break-word" }, "data-warning-path": pathText },
+                h("div", null,
+                  h("span", { style: { fontWeight: 600 } }, label),
+                  h("code", { style: { ...CFG_STYLE.code, marginLeft: "6px" } }, pathText)),
+                h("div", { style: { color: "#c98a1b" } },
+                  `填 ${formatWarningValue(item?.requested)} → 实际 ${formatWarningValue(item?.applied)}${reason}`));
+            })));
+      }
+
+      function renderActionBar(position) {
+        const saving = busy === "config";
+        return h("div", { style: { ...C.card, display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }, "data-config-actions": position },
+          h("button", { type: "button", style: C.btn, disabled: saving || !dirty, onClick: () => onSave() }, saving ? "保存中…" : "保存配置"),
+          h("button", { type: "button", style: C.btn2, disabled: saving || !dirty, onClick: () => onReset() }, "撤销改动"),
+          h("span", { style: { fontSize: "12px", color: dirty ? "#c98a1b" : "var(--dsw-alias-label-tertiary)" } }, dirty ? "有未保存的改动" : "已与磁盘一致"),
+          h("span", { style: { flex: "1 1 20px" } }),
+          h("span", { style: CFG_STYLE.hint }, position === "top" ? "一次保存所有主题" : "保存后区分即时生效与需重启"));
+      }
+
+      function renderGroupPill(group) {
+        const active = !searching && group.id === activeGroupId;
+        return h("button", {
+          key: group.id, type: "button", "aria-pressed": active, onClick: () => onSelectGroup(group.id),
+          style: {
+            display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer", fontSize: "12px",
+            padding: "4px 10px", borderRadius: "999px",
+            border: active ? "1px solid #2f6fed" : "1px solid var(--dsw-alias-border-l2)",
+            background: active ? "rgba(47,111,237,.12)" : "transparent",
+            color: "var(--dsw-alias-label-primary)",
+          },
+        }, h("span", null, group.title), h("span", { style: { fontSize: "10.5px", color: "var(--dsw-alias-label-tertiary)" } }, String(CONFIG_GROUP_COUNTS[group.id] ?? "")));
+      }
+
+      const groupEntries = [];
+      if (searching) {
+        for (const group of CONFIG_GROUPS) {
+          const sections = sectionsForGroup(group);
+          if (sections.length) groupEntries.push({ group, sections });
+        }
+      } else {
+        const activeGroup = CONFIG_GROUP_BY_ID[activeGroupId] || CONFIG_GROUPS[0];
+        groupEntries.push({ group: activeGroup, sections: sectionsForGroup(activeGroup) });
+      }
+
+      const groupBlocks = groupEntries.map(({ group, sections }) => h("div", { key: group.id, "data-config-group": group.id, style: { marginBottom: "4px" } },
+        h("div", { style: { display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
+          h("div", { style: { fontWeight: 600, fontSize: "15px" } }, group.title),
+          searching ? null : h("span", { style: CFG_STYLE.hint }, group.desc || ""),
+          h("span", { style: { flex: "1 1 20px" } }),
+          h("span", { style: { fontSize: "11px", color: "var(--dsw-alias-label-tertiary)" } }, `共 ${CONFIG_GROUP_COUNTS[group.id] ?? 0} 项`)),
+        sections.map((entry) => renderConfigSection(entry))));
+
+      return h("div", { style: { display: "flex", flexDirection: "column" }, "data-config-page": "1" },
+        h("div", { style: { display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap", marginBottom: "8px" } },
+          h("div", { style: { fontSize: "15px", fontWeight: 600 } }, "配置中心"),
+          h("span", { style: { ...CFG_STYLE.hint, wordBreak: "break-all" } }, `配置文件：${v.file ? String(v.file) : "（默认值，还没落盘）"}`)),
+        renderActionBar("top"),
+        renderWarnings("top"),
+        h("div", { style: { ...CFG_STYLE.hint, marginTop: "-2px", marginBottom: "10px" } },
+          "保存会一次提交所有改过的主题。保存后只有「空闲钟」立即生效；本页其余配置需要重启插件，结果提示会分开列出。"),
+        h("div", { style: { ...C.card, display: "flex", alignItems: "flex-start", gap: "10px", flexWrap: "wrap", marginBottom: "10px" } },
+          h("div", { style: { flex: "1 1 320px", minWidth: 0 } },
+            h("div", { style: { fontWeight: 600, fontSize: "12.5px", marginBottom: "3px" } }, "配置范围"),
+            h("div", { style: { ...CFG_STYLE.hint, lineHeight: "17px" } },
+              "本页按主题分组管理 config.json 的 120 项固定配置；空闲钟的 7 项在「空闲钟」页签单独编辑（保存即生效），不在本页重复。components 是动态组件配置，没有固定叶子，仍在「组件」页签只读展示。")),
+          h("button", { type: "button", style: C.btn2, onClick: () => onGoIdle() }, "去空闲钟页签")),
+        h("div", { style: { ...C.card, display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" } },
+          h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("input", {
+              type: "search", style: { ...C.input, flex: "1 1 240px" }, value: searchRaw,
+              placeholder: `按中文名、key 或说明搜索 ${CONFIG_FIELDS.length} 项配置`,
+              "aria-label": "搜索配置项", onChange: (e) => onSearch(e.target.value),
+            }),
+            searching ? h("button", { type: "button", style: C.btn2, onClick: () => onSearch("") }, "清空搜索") : null),
+          h("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } }, CONFIG_GROUPS.map(renderGroupPill)),
+          searching ? h("div", { style: CFG_STYLE.hint }, `搜索“${searchRaw}” · 仅显示匹配项`) : null),
+        groupBlocks.length > 0
+          ? groupBlocks
+          : h("div", { style: { ...C.card, textAlign: "center", padding: "20px 12px", color: "var(--dsw-alias-label-tertiary)", fontSize: "12px" } },
+            `没有匹配“${searchRaw}”的配置项。换一个中文名、key 片段或说明里的词试试。`),
+        renderActionBar("bottom"),
+        renderWarnings("bottom")
+      );
+    }
+
     const STATUS = {
       pass: { color: "#2fbf71", text: "正常" },
       warn: { color: "#c98a1b", text: "注意" },
@@ -149,6 +1071,14 @@ window.__ModuleLoader__.load({
       const [consolidateDay, setConsolidateDay] = useState("");
       const [bootstrapActions, setBootstrapActions] = useState([]);
 
+      // 配置中心草稿状态。新增 hook 只追加在这里，保持前面既有 useState 序号不变
+      // （test/client-render.test.mjs 的 seed 顺序依赖它，新增后已同步注释）。
+      const [configGroup, setConfigGroup] = useState("basic");
+      const [configSearch, setConfigSearch] = useState("");
+      const [configListDrafts, setConfigListDrafts] = useState({});
+      const [configMapNew, setConfigMapNew] = useState({});
+      const [configModelName, setConfigModelName] = useState("");
+
       function flash(label) {
         setNotice(label);
         setWarnings([]);
@@ -189,6 +1119,11 @@ window.__ModuleLoader__.load({
         setConfig(data.config || null);
         setConfigDraft(data.config || null);
         setConfigFile(data.file || "");
+        // 手动刷新 / 空闲钟保存后重新读回服务端配置时，丢弃配置页未提交的输入草稿，
+        // 让 dirty 状态与磁盘（服务端当前配置）重新对齐。
+        setConfigListDrafts({});
+        setConfigMapNew({});
+        setConfigModelName("");
       }, []);
 
       const loadIdle = useCallback(async () => {
@@ -330,20 +1265,72 @@ window.__ModuleLoader__.load({
         setConfigDraft((prev) => setPath(prev || {}, path, value));
       }
 
+      // 词表 / 数组：输入框里保留用户的原始分隔输入（独立草稿），同时把解析后的数组写进配置草稿。
+      // 失焦或回车时丢弃原始草稿，显示回规范化的 “a, b”；dirty 按解析后的数组比较。
+      function setConfigListInput(path, raw) {
+        setConfigListDrafts((prev) => updateListDraft(prev, path, raw));
+        setConfigValue(path, parseListInput(raw));
+      }
+
+      function commitConfigListInput(path) {
+        setConfigListDrafts((prev) => clearListDraft(prev, path));
+      }
+
+      function setConfigMapNewKey(mapPath, raw) {
+        setConfigMapNew((prev) => ({ ...(isPlainObject(prev) ? prev : {}), [mapPath]: raw }));
+      }
+
+      function addConfigMapNewKey(mapPath) {
+        const map = CONFIG_MAP_BY_PATH[mapPath];
+        if (!map) return;
+        const typed = isPlainObject(configMapNew) ? configMapNew[mapPath] : "";
+        const key = String(typed ?? "").trim();
+        if (!key) return;
+        const currentRaw = getPath(configDraft, mapPath);
+        const current = isPlainObject(currentRaw) ? currentRaw : {};
+        if (map.defaultKeys.includes(key) || Object.prototype.hasOwnProperty.call(current, key)) return;
+        setConfigValue(mapPath, { ...current, [key]: map.newValue });
+        setConfigMapNew((prev) => ({ ...(isPlainObject(prev) ? prev : {}), [mapPath]: "" }));
+      }
+
+      function addConfigWorkModel() {
+        const currentRaw = getPath(configDraft, "work.models");
+        const result = addWorkModel(isPlainObject(currentRaw) ? currentRaw : {}, configModelName, CONFIG_WORK_MODELS.max);
+        if (!result.ok) return;
+        setConfigValue("work.models", result.models);
+        setConfigModelName("");
+      }
+
+      function selectConfigGroup(id) {
+        setConfigGroup(id);
+        setConfigSearch("");
+      }
+
       async function saveConfig() {
         if (!configDraft) return;
-        setBusy("config"); clearFlash();
+        // 一次保存仍是一个动作；只把顶层有变化的段作为补丁提交。
+        // 这样服务端 applied.live / restart 只会列这次真正动过的段，warnings 也不会混入旧值。
+        const patch = buildConfigPatch(config, configDraft);
+        if (Object.keys(patch).length === 0) {
+          flash("没有未保存的改动");
+          return;
+        }
+        setBusy("config"); clearFlash(); setWarnings([]);
         try {
-          const result = await api("/config", { method: "POST", body: JSON.stringify({ config: configDraft }) });
-          setConfig(result.config || configDraft);
-          setConfigDraft(result.config || configDraft);
-          setWarnings(result.warnings || []);
-          const live = result.applied?.live || [];
-          const restart = result.applied?.restart || [];
+          const result = await api("/config", { method: "POST", body: JSON.stringify({ config: patch }) });
+          const saved = result.config || configDraft;
+          setConfig(saved);
+          setConfigDraft(saved);
+          setConfigListDrafts({});
+          setConfigMapNew({});
+          setConfigModelName("");
+          const serverWarnings = Array.isArray(result.warnings) ? result.warnings : [];
+          setWarnings(serverWarnings);
+          const applied = describeConfigApplied(result.applied);
           const bits = [];
-          if (live.length) bits.push(`${live.join("、")} 已立即生效`);
-          if (restart.length) bits.push(`${restart.join("、")} 需要重启插件`);
-          setNotice(bits.join("；") || "配置已保存");
+          if (applied.text) bits.push(applied.text);
+          if (serverWarnings.length) bits.push(`服务端修正了 ${serverWarnings.length} 项，详见配置页`);
+          setNotice(`配置已保存${bits.length ? `；${bits.join("；")}` : ""}`);
         } catch (e) {
           setError(String(e?.message || e));
         } finally {
@@ -353,6 +1340,9 @@ window.__ModuleLoader__.load({
 
       function resetConfigDraft() {
         setConfigDraft(config);
+        setConfigListDrafts({});
+        setConfigMapNew({});
+        setConfigModelName("");
         setWarnings([]);
         flash("已恢复为当前生效值");
       }
@@ -686,96 +1676,32 @@ window.__ModuleLoader__.load({
       // ── 渲染：配置 ──────────────────────────────────────────────
       function renderConfig() {
         if (!configDraft) return h(Empty, null, "加载中…");
-        const c = configDraft;
-        const dirty = JSON.stringify(c) !== JSON.stringify(config);
-        const recall = c.recall || {};
-        const bootMemory = c.bootMemory || {};
-        const writePreflight = c.writePreflight || {};
-        const writeGate = c.memory?.writeGate || {};
-        const consolidation = c.memory?.consolidation || {};
-        const embedding = c.embedding || {};
-        return h("div", null,
-          h("div", { style: { ...C.hint, marginBottom: "10px" } },
-            `配置文件：${configFile || "(默认值，还没落盘)"}`),
-          h(Section, { title: "基础", desc: "日切时间、预设与工作区。改完要重启插件。" },
-            h(Field, { text: "日切小时（0–23）", hint: "过了这个点算新的一天" }, numInput(c.rolloverHour, (v) => setConfigValue("rolloverHour", v), { min: 0, max: 23 })),
-            h(Field, { text: "预设 preset" }, textInput(c.preset, (v) => setConfigValue("preset", v), "onefish-core")),
-            h(Field, { text: "标题前缀" }, textInput(c.titlePrefix, (v) => setConfigValue("titlePrefix", v), "OneFish")),
-            h(Field, { text: "工作区标题" }, textInput(c.workspaceTitle, (v) => setConfigValue("workspaceTitle", v), "onefish")),
-            h(Field, { text: "工作区路径", hint: "日会话落在哪个 DSH 工作区" }, textInput(c.workspacePath, (v) => setConfigValue("workspacePath", v), "留空用默认"))),
-          h(Section, { title: "开机包与人格", desc: "开机包每轮注入，太长会吃 token。记忆池是 core + active 单池单预算。" },
-            h(Field, { text: "开机包上限（字）" }, numInput(c.bootMaxChars, (v) => setConfigValue("bootMaxChars", v), { min: 1000, max: 12000, step: 100 })),
-            h(Field, { text: "人格卡上限（字）" }, numInput(c.personaMaxChars, (v) => setConfigValue("personaMaxChars", v), { min: 200, max: 6000, step: 100 })),
-            h(Field, { text: "日记摘要上限（字）" }, numInput(c.digestMaxChars, (v) => setConfigValue("digestMaxChars", v), { min: 200, max: 4000, step: 100 })),
-            h(Field, { text: "单页历史条数" }, numInput(c.historyPageMessages, (v) => setConfigValue("historyPageMessages", v), { min: 1, max: 1000 })),
-            h(Field, { text: "历史最多页数" }, numInput(c.historyMaxPages, (v) => setConfigValue("historyMaxPages", v), { min: 1, max: 200 })),
-            h(Field, { text: "启用【长期记忆】单块" }, toggle(bootMemory.enabled !== false, (v) => setConfigValue("bootMemory.enabled", v), "core + active 合并单池")),
-            h(Field, { text: "记忆池条数上限" }, numInput(bootMemory.maxItems ?? 22, (v) => setConfigValue("bootMemory.maxItems", v), { min: 1, max: 200 })),
-            h(Field, { text: "记忆池字数上限" }, numInput(bootMemory.maxChars ?? 2700, (v) => setConfigValue("bootMemory.maxChars", v), { min: 100, max: 100000, step: 100 })),
-            h(Field, { text: "同 topic current 去重" }, toggle(bootMemory.topicDedupe !== false, (v) => setConfigValue("bootMemory.topicDedupe", v), "五类稳定事实只留现行版"))),
-          h(Section, { title: "整理与时间戳", desc: "自动整理把日会话压成记忆；关掉就全靠手动。" },
-            h(Field, { text: "自动整理" }, toggle(c.autoConsolidate !== false, (v) => setConfigValue("autoConsolidate", v), "会话封存时自动整理")),
-            h(Field, { text: "启动时补整理" }, toggle(c.consolidateOnBootstrap !== false, (v) => setConfigValue("consolidateOnBootstrap", v), "开机时补昨天没整理的")),
-            h(Field, { text: "日摘要补全超时（毫秒）", hint: "60s–1800s；只放宽日摘要，分类/结论/整理不变；改完要重启插件" },
-              numInput(consolidation.completionTimeoutMs ?? 600000, (v) => setConfigValue("memory.consolidation.completionTimeoutMs", v), { min: 60000, max: 1800000, step: 1000 })),
-            h(Field, { text: "时间戳" }, toggle(c.timestamp?.enabled !== false, (v) => setConfigValue("timestamp.enabled", v), "每轮注入当前时间"))),
-          h(Section, { title: "每轮记忆召回", desc: "证据门 + 可见集 + 整条预算；宁可少，不要噪声。" },
-            h(Field, { text: "启用召回" }, toggle(recall.enabled !== false, (v) => setConfigValue("recall.enabled", v), "每轮自动召回")),
-            h(Field, { text: "模式 mode", hint: "enforce 注入；shadow 只记本来会选什么；off 关闭" },
-              h("select", { style: { ...C.input, width: "150px" }, value: recall.mode || "enforce", onChange: (e) => setConfigValue("recall.mode", e.target.value) },
-                h("option", { value: "enforce" }, "enforce"),
-                h("option", { value: "shadow" }, "shadow"),
-                h("option", { value: "off" }, "off"))),
-            h(Field, { text: "条数 topK（1–6）" }, numInput(recall.topK ?? 3, (v) => setConfigValue("recall.topK", v), { min: 1, max: 6 })),
-            h(Field, { text: "语义门槛 semanticMinCos" }, numInput(recall.semanticMinCos ?? 0.72, (v) => setConfigValue("recall.semanticMinCos", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "双通道语义下限" }, numInput(recall.dualChannelSemanticMinCos ?? 0.55, (v) => setConfigValue("recall.dualChannelSemanticMinCos", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "词面门槛（IDF）" }, numInput(recall.lexicalMinScore ?? 0.55, (v) => setConfigValue("recall.lexicalMinScore", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "topic 命中语义下限" }, numInput(recall.topicMatchMinSemantic ?? 0.67, (v) => setConfigValue("recall.topicMatchMinSemantic", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "纯语义门最少 anchors", hint: "与词面下限二选一；0 关闭该侧" }, numInput(recall.semanticGuardMinAnchors ?? 2, (v) => setConfigValue("recall.semanticGuardMinAnchors", v), { min: 0, max: 50 })),
-            h(Field, { text: "纯语义门词面下限", hint: "与 anchors 下限二选一" }, numInput(recall.semanticGuardMinLexical ?? 0.15, (v) => setConfigValue("recall.semanticGuardMinLexical", v), { min: 0, max: 1, step: 0.01 })),
-            h(Field, { text: "泛化 tag 出现率上限", hint: "活跃 core+active 池内出现率超过此值的 tag 不作为 topicMatch 证据；1 关闭" }, numInput(recall.topicMatchTagMaxShare ?? 0.05, (v) => setConfigValue("recall.topicMatchTagMaxShare", v), { min: 0, max: 1, step: 0.01 })),
-            h(Field, { text: "向量降级词面门槛" }, numInput(recall.lexicalOnlyMinScore ?? 0.65, (v) => setConfigValue("recall.lexicalOnlyMinScore", v), { min: 0, max: 1, step: 0.05 })),
-            h(Field, { text: "超时（毫秒）", hint: "超时取消检索并安静跳过" }, numInput(recall.timeoutMs ?? 600, (v) => setConfigValue("recall.timeoutMs", v), { min: 100, max: 5000, step: 50 })),
-            h(Field, { text: "整段最多字数" }, numInput(recall.maxChars ?? 600, (v) => setConfigValue("recall.maxChars", v), { min: 100, max: 4000, step: 50 })),
-            h(Field, { text: "单条最多字数" }, numInput(recall.maxItemChars ?? 1200, (v) => setConfigValue("recall.maxItemChars", v), { min: 100, max: 8000, step: 50 })),
-            h(Field, { text: "最短正文（字）" }, numInput(recall.minContentChars ?? 3, (v) => setConfigValue("recall.minContentChars", v), { min: 1, max: 200 })),
-            h(Field, { text: "最长查询（字）" }, numInput(recall.maxQueryChars ?? 800, (v) => setConfigValue("recall.maxQueryChars", v), { min: 100, max: 4000, step: 50 })),
-            h(Field, { text: "上下文轮数" }, numInput(recall.contextTurns ?? 2, (v) => setConfigValue("recall.contextTurns", v), { min: 0, max: 10 })),
-            h(Field, { text: "上下文上限（字）" }, numInput(recall.contextMaxChars ?? 300, (v) => setConfigValue("recall.contextMaxChars", v), { min: 20, max: 4000, step: 10 })),
-            h(Field, { text: "召回冷却轮数" }, numInput(recall.repeatCooldownTurns ?? 12, (v) => setConfigValue("recall.repeatCooldownTurns", v), { min: 0, max: 1000 })),
-            h(Field, { text: "排除开机包看过的条目" }, toggle(recall.excludeBootMemory !== false, (v) => setConfigValue("recall.excludeBootMemory", v), "本会话不再召回")),
-            h(Field, { text: "社交句词表", hint: "英文逗号分隔；整句社交句硬跳过" },
-              textInput((recall.socialWords || []).join(","), (v) => setConfigValue("recall.socialWords", v.split(",").map((x) => x.trim()).filter(Boolean)), "早上好,你好,在吗")),
-            h(Field, { text: "称呼词", hint: "角色名会自动带入，可加常用昵称" },
-              textInput((recall.addressWords || []).join(","), (v) => setConfigValue("recall.addressWords", v.split(",").map((x) => x.trim()).filter(Boolean)), "鱼鱼,咕咕")),
-            h(Field, { text: "语气词" },
-              textInput((recall.socialParticles || []).join(","), (v) => setConfigValue("recall.socialParticles", v.split(",").map((x) => x.trim()).filter(Boolean)), "呀,啊,呢")),
-            h(Field, { text: "首轮不召回" }, toggle(recall.skipFirstTurn !== false, (v) => setConfigValue("recall.skipFirstTurn", v), "第一轮跳过")),
-            h(Field, { text: "跳过的前缀", hint: "英文逗号分隔" },
-              textInput((recall.skipPrefixes || []).join(","), (v) => setConfigValue("recall.skipPrefixes", v.split(",").map((x) => x.trim()).filter(Boolean)), "【空闲】,【开机包】,【记忆召回】"))),
-          h(Section, { title: "写入与写前候选", desc: "memory_preflight 只读；正文变更的 update / supersede 走相似候选门禁。" },
-            h(Field, { text: "启用写前候选工具" }, toggle(writePreflight.enabled !== false, (v) => setConfigValue("writePreflight.enabled", v), "memory_preflight")),
-            h(Field, { text: "写前每桶条数" }, numInput(writePreflight.limit ?? 20, (v) => setConfigValue("writePreflight.limit", v), { min: 1, max: 100 })),
-            h(Field, { text: "写前总字数预算" }, numInput(writePreflight.maxChars ?? 12000, (v) => setConfigValue("writePreflight.maxChars", v), { min: 100, max: 200000, step: 500 })),
-            h(Field, { text: "正文变更门禁", hint: "只控制 update / supersede 正文变更" },
-              h("select", { style: { ...C.input, width: "150px" }, value: writeGate.updateSupersede || "enforce", onChange: (e) => setConfigValue("memory.writeGate.updateSupersede", e.target.value) },
-                h("option", { value: "enforce" }, "enforce"),
-                h("option", { value: "shadow" }, "shadow"),
-                h("option", { value: "off" }, "off")))),
-          h(Section, { title: "向量模型", desc: "留空用默认缓存目录；改完要重启插件。" },
-            h(Field, { text: "运行时目录 runtimeDir" }, textInput(embedding.runtimeDir, (v) => setConfigValue("embedding.runtimeDir", v), "留空 = ~/.dsh/cache/onefish/runtime/onnx-embed")),
-            h(Field, { text: "模型目录 modelDir" }, textInput(embedding.modelDir, (v) => setConfigValue("embedding.modelDir", v), "留空 = 同上目录下的模型"))),
-          h("div", { style: { ...C.paste, marginTop: "12px" } },
-            h("button", { style: C.btn, disabled: busy === "config" || !dirty, onClick: saveConfig }, busy === "config" ? "保存中…" : "保存配置"),
-            h("button", { style: C.btn2, disabled: !dirty, onClick: resetConfigDraft }, "撤销改动"),
-            h("span", { style: C.label }, dirty ? "有未保存的改动" : "已与磁盘一致")),
-          warnings.length > 0
-            ? h("div", { style: { ...C.card, marginTop: "10px", borderColor: "#c98a1b" } },
-              h("div", { style: { fontWeight: 600, marginBottom: "6px", fontSize: "12.5px" } }, "这些字段没按你填的生效"),
-              h("div", { style: { display: "flex", flexDirection: "column", gap: "4px" } },
-                warnings.map((item, index) => h("div", { key: `${item.path}:${index}`, style: { ...C.warn } },
-                  `${item.path}：填 ${String(item.requested)} → 实际 ${String(item.applied ?? "忽略")}（${item.reason}）`))))
-            : null);
+        return buildConfigPage({
+          draft: configDraft,
+          saved: config,
+          file: configFile,
+          busy,
+          warnings,
+          activeGroup: configGroup,
+          search: configSearch,
+          listDrafts: configListDrafts,
+          mapNew: configMapNew,
+          modelName: configModelName,
+          handlers: {
+            onSetValue: setConfigValue,
+            onListInput: setConfigListInput,
+            onListCommit: commitConfigListInput,
+            onMapNewInput: setConfigMapNewKey,
+            onMapAdd: addConfigMapNewKey,
+            onModelNameInput: setConfigModelName,
+            onModelAdd: addConfigWorkModel,
+            onSelectGroup: selectConfigGroup,
+            onSearch: setConfigSearch,
+            onSave: saveConfig,
+            onReset: resetConfigDraft,
+            onGoIdle: () => setTab("idle"),
+          },
+        });
       }
 
       // ── 渲染：空闲钟 ────────────────────────────────────────────
@@ -980,6 +1906,43 @@ window.__ModuleLoader__.load({
     exports.OneFishCoreSection = OneFishCoreSection;
     // 测试钩子：不改页面行为，只是让回归测试能直接验证写请求的头部和 body。
     exports.__api = api;
+    // 配置中心测试钩子：字段元数据 / 分组 / 纯视图 / 纯编辑函数，供测试逐叶核对 DEFAULT_CONFIG。
+    exports.__configFields = CONFIG_FIELDS;
+    exports.__configGroups = CONFIG_GROUPS;
+    exports.__configMaps = CONFIG_MAPS;
+    exports.__configWorkModels = CONFIG_WORK_MODELS;
+    exports.__configGroupCounts = CONFIG_GROUP_COUNTS;
+    exports.__buildConfigPage = buildConfigPage;
+    exports.__configHelpers = {
+      deepEqual,
+      getPath,
+      isPlainObject,
+      parseListInput,
+      formatListInput,
+      updateListDraft,
+      clearListDraft,
+      getListInputValue,
+      addWorkModel,
+      removeWorkModel,
+      setWorkModelField,
+      buildConfigPatch,
+      isConfigDirty,
+      formatWarningValue,
+      configPathLabel,
+      configTopLevelLabel,
+      describeConfigApplied,
+      configFieldMetaText,
+      configGroupStaticCount,
+    };
+    exports.__config = {
+      fields: CONFIG_FIELDS,
+      groups: CONFIG_GROUPS,
+      maps: CONFIG_MAPS,
+      workModels: CONFIG_WORK_MODELS,
+      groupCounts: CONFIG_GROUP_COUNTS,
+      buildPage: buildConfigPage,
+      helpers: exports.__configHelpers,
+    };
     return module.exports;
   },
 });
