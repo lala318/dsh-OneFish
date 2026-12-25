@@ -1,6 +1,6 @@
 {
   "name": "onefish-core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "OneFish Core：记忆、人格、统一会话；QQ/B站/桌宠作为可选组件。",

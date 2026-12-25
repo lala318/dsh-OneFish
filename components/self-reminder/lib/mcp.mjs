@@ -11,7 +11,7 @@ import { createCore } from 'onefish-core/core';
 const COMPONENT_ID = 'self-reminder';
 const core = createCore();
 const reminders = core.reminders.forComponent(COMPONENT_ID);
-const server = new McpServer({ name: 'onefish-self-reminder', version: '0.2.0' });
+const server = new McpServer({ name: 'onefish-self-reminder', version: '0.2.1' });
 
 function text(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };

@@ -1,6 +1,6 @@
 # @onefish/component-sdk
 
-当前版本：**v0.2.0**
+当前版本：**v0.2.1**
 
 OneFish Component Contract v1 的契约包。
 
@@ -21,7 +21,7 @@ const manifest = validateManifest({
   manifestVersion: 1,
   id: 'echo',
   name: 'Echo',
-  version: '0.2.0',
+  version: '0.2.1',
   apiVersion: 1,
   core: '^0.2.0',
   capabilities: {

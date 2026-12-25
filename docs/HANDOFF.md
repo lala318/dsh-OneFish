@@ -7,7 +7,7 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | `$env:USERPROFILE\.dsh\OneFish` |
-| 版本 | `v0.2.0` |
+| 版本 | `v0.2.1` |
 | 分支 | `dsh-0.3-compat`（基于 `main` `7b57e01`；工作树 `OneFish-work/wt-dsh-03`；验收后才会考虑合回 main，见 2026-12-23 节） |
 | 数据根 | `$env:USERPROFILE\.dsh\onefish-data` |
 | 插件日志 | `~/.dsh/onefish-data/logs/plugin.log` |
@@ -59,7 +59,7 @@ components/<id>/lib/       # 内部子组件（不是 DSH 插件）
 - **隔离 0.3 实例（2026-12-23，DSH 0.3.0-rc.5）**：
   - 测试环境（最终一轮）：`DSH_HOME=OneFish-work/dsh-03-final-home`，`USERPROFILE=OneFish-work/dsh-03-final/userprofile`，`ONEFISH_CORE_HOME=OneFish-work/dsh-03-final/onefish-data`（全新空目录），独立 profile `onefish-test`、端口 `43124`、工作区 `OneFish-work/dsh-03-final/workspace`；`DSH_HOME/OneFish` 和 profile 的 `node_modules/onefish-core` 都链接到工作树；没有复用主 `C:\Users\lala\.dsh` 的会话/profile/onefish-data。DSH 0.3.0-rc.5 装在 `OneFish-work/dsh-03-tooling`。
   - 环境限制：npm 安装和被启动的 DSH 都处在 **Node v26.13.0**，而 0.3.0-rc.5 的 engines 要求 `^24.22.3 || >=26.13.1`；npm 报 `EBADENGINE`。实例仍实际启动成功，但没有改系统 Node。后续应在受支持 Node 上复跑。
-  - 插件激活：`工作会话工具已注册：…（getAll/restrict 0.3 路径，Native）`、`记忆整理分身执行期 guard 已启用`、`OneFish Core 已激活 v0.2.0；sessionAdapter=true`；`--dump-config` 含 `onefish-core` 行和三个 preset，无字段/包解析错误。
+  - 插件激活：`工作会话工具已注册：…（getAll/restrict 0.3 路径，Native）`、`记忆整理分身执行期 guard 已启用`、`OneFish Core 已激活 v0.2.1；sessionAdapter=true`；`--dump-config` 含 `onefish-core` 行和三个 preset，无字段/包解析错误。
   - 日会话：启动后自动创建并加入 workspace（`日会话已创建：2026-12-23 / session-71d44487-c242-4388-aef8-7e6a233315fd @ onefish`，`session-index.json` 中 active，`workspaceAttached=true`）。
   - 工具可见性（测试专用 overlay 插件在 `agent/created`/`tools/change` 后防抖、另有 2 秒轮询，调 `agent.ctx.tools.getAll(agent)` 记录；非仓库文件）：**onefish-core 总 49、含 8 个工作工具；onefish-work 总 13、含 0 个工作工具；standard 总 33、含 0 个工作工具；onefish-memory 总 6 = 5 个白名单记忆工具 + `cua_run_code`、含 0 个工作工具**。`getAll` 读数为 DSH 0.3 原生 API。
   - **已知边界：`onefish-memory` 的“仅 5 个”在默认 Web profile 下不是严格成立**。DSH 0.3 的 CUA 集成以 Agent-owned scope 给每个 Agent 注册 `cua_run_code`；它不是该 Agent 从上层继承的工具，agent scope 的 `restrict` 摘不掉（DSH 文档：own registrations/inclusions stay visible）。Onefish 的 `ctx.tools.guard` 会在执行期拒绝它（单测覆盖），但模型仍会在工具目录看到它；实机日志未发起实际 `cua_run_code` 调用来验证拒绝。本次未给 `onefish-memory` 加 `tool-registry-native` allow 根：0.2.2 的 preset/依赖未验证该独立包且现有 preset 不使用它，避免破坏双版本兼容。**需主人决定**：接受 5 个白名单 + 1 个被 guard 拒绝的宿主工具，或在 0.3 部署层禁用/收敛 CUA。

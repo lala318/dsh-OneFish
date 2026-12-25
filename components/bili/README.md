@@ -1,6 +1,6 @@
 # onefish-component-bili
 
-当前版本：**v0.2.0**
+当前版本：**v0.2.1**
 
 OneFish Core 内部的 B站频道子组件（第一版只接三件事：**看视频 / 私信 / 评论**），不作为独立 DSH bundle 安装。
 

@@ -10,7 +10,7 @@ export const MANIFEST = validateManifest({
   manifestVersion: 1,
   id: 'echo',
   name: 'Echo',
-  version: '0.2.0',
+  version: '0.2.1',
   apiVersion: 1,
   core: '^0.2.0',
   capabilities: {

@@ -27,7 +27,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const ONEFISH_ROOT = path.resolve(__dirname, '../../..');
 const API_PREFIX = '/dsh-onefish-core/api';
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 
 export const name = 'onefish-core';
 export const inject = ['webServer', 'connection', 'sessionController', 'tools'];

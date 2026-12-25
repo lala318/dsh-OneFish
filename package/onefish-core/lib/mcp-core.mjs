@@ -22,7 +22,7 @@ const core = createCore({ repoRoot });
 const MCP_PROFILE = String(process.env.ONEFISH_MCP_PROFILE ?? '').trim().toLowerCase();
 const MEMORY_PROFILE = MCP_PROFILE === 'memory';
 
-const server = new McpServer({ name: MEMORY_PROFILE ? 'onefish-memory' : 'onefish-core', version: '0.2.0' });
+const server = new McpServer({ name: MEMORY_PROFILE ? 'onefish-memory' : 'onefish-core', version: '0.2.1' });
 
 const sourceRefSchema = z.object({
   day: z.string().describe('来源逻辑日 YYYY-MM-DD'),
